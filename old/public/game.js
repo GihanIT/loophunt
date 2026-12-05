@@ -230,26 +230,26 @@ function onSnap(s) {
 function interpState(rt) {
   const S = G.snaps, n = S.length;
   if (!n) return null;
-  const snap = s => {
+  const toMaps = s => {
     const pl = new Map(), gh = new Map();
-    s.pl.forEach(p => pl.set(p.id, { ...p })); s.gh.forEach(g => gh.set(g.id, { ...g }));
+    for (const p of s.pl) pl.set(p.id, { ...p });
+    for (const g of s.gh) gh.set(g.id, { ...g });
     return { pl, gh };
   };
-  if (n === 1 || rt <= S[0].st) return snap(S[n - 1]);
-  if (rt >= S[n - 1].st) return snap(S[n - 1]);
+  if (n === 1 || rt <= S[0].st) return toMaps(S[0]);
+  if (rt >= S[n - 1].st) return toMaps(S[n - 1]);
   let a = S[0], b = S[n - 1];
   for (let i = n - 1; i > 0; i--) if (S[i - 1].st <= rt && rt <= S[i].st) { a = S[i - 1]; b = S[i]; break; }
   const t = (rt - a.st) / Math.max(1, b.st - a.st);
-  const ai = new Map(), ag = new Map();
-  a.pl.forEach(p => ai.set(p.id, p)); a.gh.forEach(g => ag.set(g.id, g));
+  const am = toMaps(a), bm = toMaps(b);
   const out = { pl: new Map(), gh: new Map() };
-  for (const [id, p] of b.pl) {
-    const q = ai.get(id);
-    out.pl.set(id, q ? { ...p, x: lerp(q.x, p.x, t), y: lerp(q.y, p.y, t), a: lerpA(q.a, p.a, t) } : { ...p });
+  for (const [id, p] of bm.pl) {
+    const q = am.pl.get(id);
+    out.pl.set(id, q ? { ...p, x: lerp(q.x, p.x, t), y: lerp(q.y, p.y, t), a: lerpA(q.a, p.a, t) } : p);
   }
-  for (const [id, g] of b.gh) {
-    const q = ag.get(id);
-    out.gh.set(id, q ? { id, x: lerp(q.x, g.x, t), y: lerp(q.y, g.y, t), a: lerpA(q.a, g.a, t) } : { ...g });
+  for (const [id, g] of bm.gh) {
+    const q = am.gh.get(id);
+    out.gh.set(id, q ? { id, x: lerp(q.x, g.x, t), y: lerp(q.y, g.y, t), a: lerpA(q.a, g.a, t) } : g);
   }
   return out;
 }
@@ -631,7 +631,11 @@ $('#lobbyTips').textContent = 'TIP ▸ ' + TIPS[0];
 resize();
 connect();
 (function loop(now) {
+  requestAnimationFrame(loop);                 // register FIRST — loop can never die
   const dt = Math.min(.05, (now - last) / 1000); last = now;
-  if (G.map) { update(dt); render(); }
-  requestAnimationFrame(loop);
+  try {
+    if (G.map) { update(dt); render(); }
+  } catch (err) {
+    if (!loop._err) { loop._err = true; console.error('LOOP HUNT frame error:', err); }
+  }
 })(performance.now());
