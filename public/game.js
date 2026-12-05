@@ -163,6 +163,7 @@ addEventListener('resize', resize);
 const urlRoom = new URLSearchParams(location.search).get('r');
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const host = location.host || `localhost:${location.port || 3000}`; // file:// fallback
   G.ws = new WebSocket(`${proto}://${location.host}`);
   G.ws.onopen = () => { G.connected = true; $('#connStatus').textContent = 'LINK ESTABLISHED ✓'; };
   G.ws.onclose = () => {

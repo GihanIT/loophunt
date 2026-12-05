@@ -11,7 +11,6 @@ try { ({ WebSocketServer } = require('ws')); }
 catch (e) { console.error('Missing dependency — run: npm install'); process.exit(1); }
 
 const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || '127.0.0.1'
 
 /* ---------- tuning ---------- */
 const TICK_MS = 50;            // 20Hz server sim
@@ -327,6 +326,8 @@ setInterval(() => {
   }
 }, TICK_MS);
 
-server.listen(PORT, HOST, () => {
-  console.log(`LOOP HUNT server running at http://${HOST}:${PORT}`);
+server.listen(PORT, () => {
+  console.log('LOOP HUNT server running.');
+  console.log(`  → open http://localhost:${PORT} in your browser`);
+  console.log(`  → LAN players use http://YOUR_PC_IP:${PORT}`);
 });
