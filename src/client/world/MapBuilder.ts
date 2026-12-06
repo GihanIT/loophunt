@@ -337,7 +337,7 @@ export class MapBuilder {
       core.position.y = 1.5;
       group.add(core);
 
-      const label = makeTextSprite('BEACON', '#bfefff', { sub: 'TEMPORAL SYNC' });
+      const label = makeTextSprite('ANCHOR', '#bfefff', { sub: 'SYNC ZONE' });
       this.disposables.push(label.material as THREE.SpriteMaterial);
       if ((label.material as THREE.SpriteMaterial).map) this.disposables.push((label.material as THREE.SpriteMaterial).map!);
       label.position.y = 3.0;

@@ -1,4 +1,5 @@
 import {
+  ANCHOR,
   BEACONS,
   COUNTDOWN_MS,
   LOOP_ACTIVATION_DELAY_MS,
@@ -11,6 +12,8 @@ import {
   MOVE,
   NET,
   PARADOX,
+  PARADOX_EVENT,
+  PHASE_BACKLASH,
   RECONSTRUCTION_MS,
   RESPAWN_MS,
   SCORE,
@@ -25,14 +28,17 @@ import { GAMEPLAY } from '../src/shared/config/gameplay';
 import { falloffFactor, GRENADE, SCAN, WEAPONS, weaponBySlot, type WeaponId } from '../src/shared/config/weapons';
 import { getMap, getMapColliders } from '../src/shared/maps';
 import type { Collider } from '../src/shared/sim/collision';
-import { hasLineOfSight, normalize3, rayGhost, raycastWorld } from '../src/shared/sim/raycast';
+import { hasLineOfSight, normalize3, rayGhost, rayPilotBody, raycastWorld } from '../src/shared/sim/raycast';
 import { loopCycleAt, loopPoseAt } from '../src/shared/temporal/loopMath';
 import { loopToWire } from '../src/shared/temporal/encoding';
 import type {
+  AnchorState,
   BeaconState,
+  GhostPose,
   ClientMessage,
   ElimMessage,
   LoopData,
+  GameMode,
   MapId,
   MatchResultPlayer,
   PlayerTuple,
@@ -43,8 +49,8 @@ import type {
   TracerSegment,
 } from '../src/shared/types';
 import type { MapDefinition, SpawnPoint } from '../src/shared/maps/types';
-import { createWeaponStates, resetWeaponStates, type Session } from './session';
-import { sanitizeColor, sanitizeLoadout, sanitizeMapId, sanitizeRtt, validateMovement, validateShot } from './validation';
+import { createWeaponStates, resetWeaponStates, type LiveHistorySample, type Session } from './session';
+import { sanitizeColor, sanitizeGameMode, sanitizeLoadout, sanitizeMapId, sanitizeRtt, validateMovement, validateShot } from './validation';
 
 const LOOP_MIN_SAMPLES = LOOP_SAMPLES - 4;
 
@@ -84,6 +90,7 @@ export class Room {
   readonly isPublic: boolean;
   hostId = '';
   mapId: MapId = 'neon-foundry';
+  mode: GameMode = 'anchor';
   phase: 'lobby' | 'countdown' | 'warmup' | 'active' | 'ended' = 'lobby';
   sessions = new Map<string, Session>();
 
@@ -104,6 +111,14 @@ export class Room {
   private grenades: GrenadeEntity[] = [];
   private grenadeSeq = 0;
   private resultsSent = false;
+  private anchorIndex = 0;
+  private anchorRotateAt = 0;
+  private anchorContested = false;
+  private suddenDeath = false;
+  private suddenDeathEndsAt = 0;
+  private paradoxEventSeq = 0;
+  private lastParadoxEventAt = 0;
+  private lastAnchorEvalAt = 0;
 
   constructor(code: string, isPublic: boolean, onDispose: (room: Room) => void) {
     this.code = code;
@@ -191,6 +206,10 @@ export class Room {
     s.scanReadyAt = 0;
     s.damageLog.clear();
     s.beaconClaims.clear();
+    s.history = [];
+    s.anchorProgressMs = 0;
+    s.anchorContested = false;
+    s.anchorLocks = 0;
     s.weaponKills = {};
     s.score = 0;
     s.kills = 0;
@@ -210,6 +229,7 @@ export class Room {
       code: this.code,
       hostId: this.hostId,
       mapId: this.mapId,
+      mode: this.mode,
       maxPlayers: MAX_PLAYERS,
       open: this.phase === 'lobby',
       players: [...this.sessions.values()].map((s) => ({
@@ -261,6 +281,12 @@ export class Room {
         this.mapId = id;
         this.map = getMap(id);
         this.colliders = getMapColliders(id);
+        this.broadcastRoom();
+        break;
+      }
+      case 'setMode': {
+        if (this.phase !== 'lobby' || s.id !== this.hostId) return;
+        this.mode = sanitizeGameMode(msg.mode);
         this.broadcastRoom();
         break;
       }
@@ -344,6 +370,13 @@ export class Room {
     this.grenades = [];
     this.grenadeSeq = 0;
     this.resultsSent = false;
+    this.anchorIndex = 0;
+    this.anchorRotateAt = 0;
+    this.anchorContested = false;
+    this.suddenDeath = false;
+    this.suddenDeathEndsAt = 0;
+    this.paradoxEventSeq = 0;
+    this.lastParadoxEventAt = 0;
     this.map = getMap(this.mapId);
     this.colliders = getMapColliders(this.mapId);
 
@@ -364,6 +397,7 @@ export class Room {
     const begin = {
       type: 'beginMatch' as const,
       mapId: this.mapId,
+      mode: this.mode,
       serverTime: now,
       countdownEndsAt: this.countdownEndsAt,
       warmupEndsAt: this.warmupEndsAt,
@@ -402,6 +436,10 @@ export class Room {
     s.weaponKills = {};
     s.damageLog.clear();
     s.beaconClaims.clear();
+    s.history = [{ t: now, x: s.x, y: s.y, z: s.z, flags: 0 }];
+    s.anchorProgressMs = 0;
+    s.anchorContested = false;
+    s.anchorLocks = 0;
     s.weapons = createWeaponStates();
     s.weapon = s.loadout;
     s.chargeStartAt = null;
@@ -427,6 +465,9 @@ export class Room {
       s.nextGrenadeAt = 0;
       s.scanReadyAt = 0;
       s.chargeStartAt = null;
+      s.history = [{ t: now, x: s.x, y: s.y, z: s.z, flags: 0 }];
+      s.anchorProgressMs = 0;
+      s.anchorContested = false;
       this.startRecording(s, now);
     }
     this.broadcast({
@@ -440,6 +481,17 @@ export class Room {
     this.phase = 'active';
     this.matchStartAt = now;
     this.matchEndsAt = now + MATCH_LENGTH_MS;
+    this.anchorIndex = 0;
+    this.anchorRotateAt = now + ANCHOR.rotateMs;
+    this.anchorContested = false;
+    this.suddenDeath = false;
+    this.suddenDeathEndsAt = 0;
+    this.lastAnchorEvalAt = now;
+    this.lastParadoxEventAt = 0;
+    for (const p of this.sessions.values()) {
+      p.anchorProgressMs = 0;
+      p.anchorContested = false;
+    }
     for (const s of this.sessions.values()) {
       if (s.status === STATUS.RECON) {
         this.makeLoop(s, now, 'initial');
@@ -452,17 +504,17 @@ export class Room {
     });
   }
 
-  private endMatch(now: number): void {
+  private endMatch(now: number, forcedWinnerId?: string | null): void {
     if (this.phase !== 'active') return;
     this.phase = 'ended';
     this.matchEndsAt = now;
     this.grenades = [];
-    const results = this.buildResults(now);
+    const results = this.buildResults(now, forcedWinnerId);
     this.resultsSent = true;
     this.broadcast(results);
   }
 
-  private buildResults(now: number) {
+  private buildResults(now: number, forcedWinnerId?: string | null) {
     const list: MatchResultPlayer[] = [...this.sessions.values()].map((s) => {
       let best: WeaponId | 'grenade' | '' = '';
       let bestKills = 0;
@@ -477,23 +529,82 @@ export class Room {
         id: s.id,
         name: s.name,
         color: s.color,
-        score: s.score,
+        score: this.mode === 'classic' ? s.score : 0,
         kills: s.kills,
         deaths: s.deaths,
         assists: s.assists,
         paradoxes: s.paradoxes,
         beaconScores: s.beaconScores,
+        locks: s.anchorLocks,
         bestWeapon: best,
         damageDealt: Math.round(s.damageDealt),
       };
     });
-    list.sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths);
+    if (this.mode === 'anchor') {
+      list.sort((a, b) => b.locks - a.locks || b.damageDealt - a.damageDealt || a.name.localeCompare(b.name));
+    } else {
+      list.sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths);
+    }
+    let winnerId: string | null = forcedWinnerId ?? (list.length > 0 ? list[0].id : null);
+    if (forcedWinnerId === undefined && this.mode === 'anchor' && list.length > 1 && list[0].locks === list[1].locks) {
+      winnerId = null;
+    }
     return {
       type: 'results' as const,
-      winnerId: list.length > 0 ? list[0].id : null,
+      mode: this.mode,
+      winnerId,
       players: list,
       serverTime: now,
     };
+  }
+
+  private startSuddenDeath(now: number): void {
+    this.suddenDeath = true;
+    this.suddenDeathEndsAt = now + ANCHOR.suddenDeathMs;
+    this.matchEndsAt = this.suddenDeathEndsAt;
+    for (const s of this.sessions.values()) {
+      s.anchorProgressMs = 0;
+      s.anchorContested = false;
+    }
+    this.broadcast({ type: 'notice', message: 'SUDDEN DEATH — NEXT ANCHOR WINS', tone: 'warn' });
+  }
+
+  private handleTimeExpired(now: number): void {
+    if (this.mode !== 'anchor') {
+      this.endMatch(now);
+      return;
+    }
+    const list = [...this.sessions.values()];
+    let top = -1;
+    let leaders: Session[] = [];
+    for (const s of list) {
+      if (s.anchorLocks > top) {
+        top = s.anchorLocks;
+        leaders = [s];
+      } else if (s.anchorLocks === top) {
+        leaders.push(s);
+      }
+    }
+    if (leaders.length === 1) {
+      this.endMatch(now, leaders[0].id);
+    } else {
+      this.startSuddenDeath(now);
+    }
+  }
+
+  private finishSuddenDeath(now: number): void {
+    const list = [...this.sessions.values()];
+    let top = -1;
+    let leaders: Session[] = [];
+    for (const s of list) {
+      if (s.anchorLocks > top) {
+        top = s.anchorLocks;
+        leaders = [s];
+      } else if (s.anchorLocks === top) {
+        leaders.push(s);
+      }
+    }
+    this.endMatch(now, leaders.length === 1 ? leaders[0].id : null);
   }
 
   private rematch(initiator: Session): void {
@@ -550,8 +661,9 @@ export class Room {
         this.beginWarmup(Date.now());
       } else if (this.phase === 'warmup' && now >= this.warmupEndsAt) {
         this.beginActive(Date.now());
-      } else if (this.phase === 'active' && now >= this.matchEndsAt) {
-        this.endMatch(Date.now());
+      } else if (this.phase === 'active') {
+        if (!this.suddenDeath && now >= this.matchEndsAt) this.handleTimeExpired(Date.now());
+        else if (this.suddenDeath && now >= this.suddenDeathEndsAt) this.finishSuddenDeath(Date.now());
       }
 
       const t = Date.now();
@@ -564,8 +676,10 @@ export class Room {
       }
       if (this.phase === 'active') {
         this.stepGrenades(dt, t);
-        this.evaluateBeacons(t);
+        if (this.mode === 'anchor') this.evaluateAnchor(t);
+        else this.evaluateBeacons(t);
         this.evaluateParadox(t);
+        this.evaluateParadoxEvent(t);
       }
       if (now - this.lastSnapshotAt >= SNAPSHOT_MS - 8) {
         this.lastSnapshotAt = now;
@@ -644,6 +758,9 @@ export class Room {
       s.activeLoop = null;
       s.chargeStartAt = null;
       s.damageLog.clear();
+      s.history = [{ t: now, x: s.x, y: s.y, z: s.z, flags: 0 }];
+      s.anchorProgressMs = 0;
+      s.anchorContested = false;
       s.lastDamageAt = 0;
       resetWeaponStates(s);
       s.grenades = GRENADE.maxCarried;
@@ -718,6 +835,8 @@ export class Room {
     s.z = msg.z;
     s.flags = msg.flags & 31;
     s.lastInputAt = now;
+    s.history.push({ t: now, x: s.x, y: s.y, z: s.z, flags: s.flags });
+    while (s.history.length > 90) s.history.shift();
   }
 
   private handleCommit(s: Session, now: number): void {
@@ -819,6 +938,31 @@ export class Room {
     }
   }
 
+
+  private livePoseAt(s: Session, time: number): GhostPose {
+    const h = s.history;
+    if (h.length === 0) {
+      return { x: s.x, y: s.y, z: s.z, yaw: s.yaw, speed: 0, cycle: 0, elapsed: 0, frac: 0, flags: s.flags };
+    }
+    let i = h.length - 1;
+    while (i > 0 && h[i].t > time) i--;
+    const a = h[i];
+    const b = h[Math.min(h.length - 1, i + 1)];
+    const span = b.t - a.t;
+    const f = span > 1 ? clamp((time - a.t) / span, 0, 1) : 0;
+    return {
+      x: a.x + (b.x - a.x) * f,
+      y: a.y + (b.y - a.y) * f,
+      z: a.z + (b.z - a.z) * f,
+      yaw: s.yaw,
+      speed: 0,
+      cycle: 0,
+      elapsed: 0,
+      frac: 0,
+      flags: a.flags,
+    };
+  }
+
   private handleFire(s: Session, msg: Extract<ClientMessage, { type: 'fire' }>, now: number): void {
     if (!this.canFight(s)) return;
     if (msg.weapon !== s.weapon) return;
@@ -865,6 +1009,7 @@ export class Room {
 
     const segments: TracerSegment[] = [];
     const hits: ShotHit[] = [];
+    let liveHit = false;
     const perTarget = new Map<string, { damage: number; headshot: boolean; hx: number; hy: number; hz: number }>();
 
     for (const dir of aim.dirs) {
@@ -921,6 +1066,17 @@ export class Room {
           bz: bestGhost.hz,
         });
       } else {
+        // Phase Backlash: live bodies are non-blocking, but a shot that only
+        // intersects a live pilot is rejected by the temporal field.
+        for (const other of this.sessions.values()) {
+          if (other.id === s.id) continue;
+          if (other.status === STATUS.DEAD) continue;
+          const livePose = this.livePoseAt(other, rewindTime);
+          if (rayPilotBody(msg.ox, msg.oy, msg.oz, dx, dy, dz, Math.min(wallT, cfg.range), livePose)) {
+            liveHit = true;
+            break;
+          }
+        }
         const ex = msg.ox + dx * wallT;
         const ey = msg.oy + dy * wallT;
         const ez = msg.oz + dz * wallT;
@@ -947,6 +1103,27 @@ export class Room {
         });
       }
     }
+
+    if (hits.length === 0 && liveHit) {
+      this.applyBacklash(s, now);
+    }
+  }
+
+  private applyBacklash(s: Session, now: number): void {
+    if (this.phase !== 'active' || s.status !== STATUS.ACTIVE) return;
+    const dealt = Math.min(s.health, PHASE_BACKLASH.damage);
+    s.health = Math.max(0, s.health - PHASE_BACKLASH.damage);
+    s.send({
+      type: 'backlash',
+      amount: dealt,
+      health: s.health,
+      x: s.x,
+      y: s.y + MOVE.eyeHeight,
+      z: s.z,
+    });
+    if (s.health <= 0) {
+      this.eliminate(s, null, 'backlash', false, now);
+    }
   }
 
   private applyDamage(
@@ -954,7 +1131,7 @@ export class Room {
     attacker: Session | null,
     amount: number,
     source: 'weapon' | 'grenade' | 'paradox',
-    weapon: WeaponId | 'grenade' | 'paradox',
+    weapon: WeaponId | 'grenade' | 'paradox' | 'backlash',
     headshot: boolean,
     hx: number,
     hy: number,
@@ -1020,7 +1197,7 @@ export class Room {
   private eliminate(
     victim: Session,
     killer: Session | null,
-    weapon: WeaponId | 'grenade' | 'paradox',
+    weapon: WeaponId | 'grenade' | 'paradox' | 'backlash',
     headshot: boolean,
     now: number,
   ): void {
@@ -1035,29 +1212,33 @@ export class Room {
     victim.commitReadyAt = 0;
     victim.chargeStartAt = null;
     victim.beaconClaims.clear();
+    victim.anchorProgressMs = 0;
+    victim.history = [{ t: now, x: victim.x, y: victim.y, z: victim.z, flags: victim.flags }];
 
     if (killer && killer.id !== victim.id) {
       killer.kills++;
-      killer.score += SCORE.elimination;
+      if (this.mode === 'classic') killer.score += SCORE.elimination;
       killer.weaponKills[weapon] = (killer.weaponKills[weapon] ?? 0) + 1;
     }
 
     // Assists — everyone else who damaged this ghost recently.
-    for (const [attackerId, entry] of victim.damageLog) {
+    if (killer && killer.id !== victim.id) for (const [attackerId, entry] of victim.damageLog) {
       if (killer && attackerId === killer.id) continue;
       if (now - entry.at > GAMEPLAY.assistWindowMs) continue;
       const assister = this.sessions.get(attackerId);
       if (!assister) continue;
       assister.assists++;
-      assister.score += SCORE.assist;
-      this.noticeTo(assister, `ASSIST +${SCORE.assist}`, 'good');
+      if (this.mode === 'classic') {
+        assister.score += SCORE.assist;
+        this.noticeTo(assister, `ASSIST +${SCORE.assist}`, 'good');
+      }
     }
     victim.damageLog.clear();
 
     const elim: ElimMessage = {
       type: 'elim',
       killerId: killer?.id ?? '',
-      killerName: killer?.name ?? 'TIME RIFT',
+      killerName: killer?.name ?? (weapon === 'backlash' ? 'PHASE BACKLASH' : 'TIME RIFT'),
       victimId: victim.id,
       victimName: victim.name,
       weapon,
@@ -1207,12 +1388,127 @@ export class Room {
     }
   }
 
+
+  // =========================================================================
+  // Anchor Sync
+  // =========================================================================
+
+  private anchorState(): AnchorState | null {
+    if (this.mode !== 'anchor' || this.phase !== 'active') return null;
+    const slot = this.map.beaconSlots[this.anchorIndex];
+    if (!slot) return null;
+    return {
+      index: this.anchorIndex,
+      x: slot.x,
+      y: slot.y,
+      z: slot.z,
+      rotateAt: this.anchorRotateAt,
+      contested: this.anchorContested,
+      suddenDeath: this.suddenDeath,
+    };
+  }
+
+  private rotateAnchor(now: number, announce: boolean): void {
+    const n = this.map.beaconSlots.length;
+    if (n === 0) return;
+    this.anchorIndex = (this.anchorIndex + 1) % n;
+    this.anchorRotateAt = now + ANCHOR.rotateMs;
+    this.anchorContested = false;
+    for (const s of this.sessions.values()) {
+      s.anchorProgressMs = 0;
+      s.anchorContested = false;
+    }
+    if (announce) {
+      this.broadcast({ type: 'notice', message: 'ANCHOR SHIFTED — SYNC RESET', tone: 'info' });
+    }
+  }
+
+  private captureAnchor(s: Session, now: number): void {
+    const slot = this.map.beaconSlots[this.anchorIndex];
+    s.anchorLocks++;
+    for (const other of this.sessions.values()) {
+      other.anchorProgressMs = 0;
+      other.anchorContested = false;
+    }
+    this.anchorContested = false;
+    this.broadcast({
+      type: 'anchorLock',
+      playerId: s.id,
+      playerName: s.name,
+      locks: s.anchorLocks,
+      index: this.anchorIndex,
+      x: slot.x,
+      y: slot.y,
+      z: slot.z,
+      suddenDeath: this.suddenDeath,
+    });
+    this.noticeTo(s, `ANCHOR LOCKED ${s.anchorLocks}/${ANCHOR.targetLocks}`, 'good');
+    if (this.suddenDeath || s.anchorLocks >= ANCHOR.targetLocks) {
+      this.endMatch(now, s.id);
+      return;
+    }
+    this.rotateAnchor(now, true);
+  }
+
+  private evaluateAnchor(now: number): void {
+    if (this.phase !== 'active' || this.mode !== 'anchor') return;
+    if (this.map.beaconSlots.length === 0) return;
+    if (now >= this.anchorRotateAt) {
+      this.rotateAnchor(now, true);
+    }
+    const slot = this.map.beaconSlots[this.anchorIndex];
+    if (!slot) return;
+    const dtMs = clamp(now - this.lastAnchorEvalAt, 0, 150);
+    this.lastAnchorEvalAt = now;
+
+    const entries: { s: Session; bodyIn: boolean; echoIn: boolean; present: boolean }[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.status === STATUS.DEAD || s.status === STATUS.COUNTDOWN) continue;
+      const bodyIn =
+        Math.hypot(s.x - slot.x, s.z - slot.z) <= ANCHOR.radiusXZ &&
+        Math.abs(s.y - slot.y) <= ANCHOR.radiusY;
+      let echoIn = false;
+      if (s.status === STATUS.ACTIVE && s.activeLoop && now >= s.activeLoop.startTime) {
+        const pose = loopPoseAt(s.activeLoop, now);
+        echoIn =
+          Math.hypot(pose.x - slot.x, pose.z - slot.z) <= ANCHOR.radiusXZ &&
+          Math.abs(pose.y - slot.y) <= ANCHOR.radiusY;
+      }
+      entries.push({ s, bodyIn, echoIn, present: bodyIn || echoIn });
+    }
+    const presentCount = entries.filter((e) => e.present).length;
+    const contested = presentCount >= 2;
+    this.anchorContested = contested;
+
+    for (const e of entries) {
+      const s = e.s;
+      s.anchorContested = e.present && contested;
+      if (s.status !== STATUS.ACTIVE || !s.activeLoop) {
+        s.anchorProgressMs = 0;
+        continue;
+      }
+      if (!e.bodyIn || !e.echoIn) {
+        s.anchorProgressMs = 0;
+        continue;
+      }
+      if (contested) continue;
+      s.anchorProgressMs = Math.min(ANCHOR.captureMs, s.anchorProgressMs + dtMs);
+      if (s.anchorProgressMs >= ANCHOR.captureMs) {
+        this.captureAnchor(s, now);
+        return;
+      }
+    }
+  }
+
   // =========================================================================
   // Objectives
   // =========================================================================
 
   private activeBeaconIndices(now: number): { indices: number[]; rotateAt: number } {
     if (this.phase !== 'active') return { indices: [], rotateAt: 0 };
+    if (this.mode === 'anchor') {
+      return { indices: [this.anchorIndex], rotateAt: this.anchorRotateAt };
+    }
     const n = this.map.beaconSlots.length;
     if (n === 0) return { indices: [], rotateAt: 0 };
     const index = Math.floor((now - this.matchStartAt) / BEACONS.rotateMs);
@@ -1261,6 +1557,7 @@ export class Room {
   // =========================================================================
 
   private evaluateParadox(now: number): void {
+    if (this.phase !== 'active') return;
     const ghosts: { s: Session; loop: LoopData; pose: ReturnType<typeof loopPoseAt> }[] = [];
     for (const s of this.sessions.values()) {
       if (s.status !== STATUS.ACTIVE || !s.activeLoop) continue;
@@ -1310,11 +1607,55 @@ export class Room {
     }
   }
 
+  /**
+   * Purely environmental paradox warning. It fires when a live body and an
+   * opposing echo occupy the same slice of space. It never changes playback,
+   * never damages anyone and never reveals which body is real.
+   */
+  private evaluateParadoxEvent(now: number): void {
+    if (this.phase !== 'active') return;
+    if (now - this.lastParadoxEventAt < PARADOX_EVENT.globalCooldownMs) return;
+    type Presence = { ownerId: string; live: boolean; x: number; y: number; z: number };
+    const presences: Presence[] = [];
+    for (const s of this.sessions.values()) {
+      if (s.status === STATUS.DEAD) continue;
+      if (s.status === STATUS.ACTIVE || s.status === STATUS.RECON) {
+        presences.push({ ownerId: s.id, live: true, x: s.x, y: s.y, z: s.z });
+      }
+      if (s.status === STATUS.ACTIVE && s.activeLoop && now >= s.activeLoop.startTime) {
+        const pose = loopPoseAt(s.activeLoop, now);
+        presences.push({ ownerId: s.id, live: false, x: pose.x, y: pose.y, z: pose.z });
+      }
+    }
+    for (let i = 0; i < presences.length; i++) {
+      for (let j = i + 1; j < presences.length; j++) {
+        const a = presences[i];
+        const b = presences[j];
+        if (a.ownerId === b.ownerId) continue;
+        if (a.live === b.live) continue; // live + echo is the deception overlap
+        const dist = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+        if (dist > PARADOX_EVENT.radius) continue;
+        this.lastParadoxEventAt = now;
+        const seed = ++this.paradoxEventSeq;
+        this.broadcast({
+          type: 'paradoxEvent',
+          id: seed,
+          x: (a.x + b.x) / 2,
+          y: (a.y + b.y) / 2 + 1,
+          z: (a.z + b.z) / 2,
+          radius: PARADOX_EVENT.visualRadius,
+          seed,
+        });
+        return;
+      }
+    }
+  }
   private applyParadoxDamage(victim: Session, other: Session, mx: number, my: number, mz: number, now: number): void {
+    if (this.phase !== 'active') return;
     if (victim.status !== STATUS.ACTIVE) return;
     victim.health = Math.max(0, victim.health - PARADOX.damage);
     victim.paradoxes++;
-    victim.score += SCORE.paradox;
+    if (this.mode === 'classic') victim.score += SCORE.paradox;
     const originX = victim.activeLoop ? loopPoseAt(victim.activeLoop, now).x : victim.x;
     const originZ = victim.activeLoop ? loopPoseAt(victim.activeLoop, now).z : victim.z;
     let dx = other.x - originX;
@@ -1371,6 +1712,7 @@ export class Room {
       Math.round(s.rtt),
       Math.round(respawnIn),
       Math.round(reconIn),
+      s.anchorLocks,
     ];
   }
 
@@ -1434,6 +1776,9 @@ export class Room {
       assists: s.assists,
       score: s.score,
       paradoxes: s.paradoxes,
+      anchorProgressMs: Math.round(s.anchorProgressMs),
+      anchorContested: s.anchorContested,
+      anchorLocks: s.anchorLocks,
     };
   }
 
@@ -1447,6 +1792,9 @@ export class Room {
         type: 'state',
         t: now,
         phase: this.phase,
+        mode: this.mode,
+        anchor: this.anchorState(),
+        suddenDeath: this.suddenDeath,
         countdownEndsAt: this.countdownEndsAt,
         warmupEndsAt: this.warmupEndsAt,
         matchEndsAt: this.matchEndsAt,

@@ -58,6 +58,28 @@ export const BEACONS = {
   radiusY: 2.8,
 } as const;
 
+/** Anchor Sync objective (default mode). */
+export const ANCHOR = {
+  targetLocks: 3,
+  captureMs: 2_500,
+  rotateMs: 40_000,
+  suddenDeathMs: 60_000,
+  radiusXZ: 2.4,
+  radiusY: 3.0,
+} as const;
+
+/** Self-damage applied to a shooter whose shot hits only a live body. */
+export const PHASE_BACKLASH = {
+  damage: 12,
+} as const;
+
+/** Cosmetic environmental paradox events. */
+export const PARADOX_EVENT = {
+  radius: 2.2,
+  globalCooldownMs: 22_000,
+  visualRadius: 7.5,
+} as const;
+
 // ---- Movement -------------------------------------------------------------
 export const MOVE = {
   radius: 0.36,

@@ -1,4 +1,4 @@
-import { GHOST } from '../constants';
+import { GHOST, MOVE_FLAG } from '../constants';
 import type { GhostPose } from '../types';
 import type { Collider } from './collision';
 
@@ -183,6 +183,62 @@ export function rayCapsule(
     }
   }
   return null;
+}
+
+
+/** Test a ray against a live pilot body for Phase Backlash. The shot still passes through. */
+export function rayPilotBody(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  maxDist: number,
+  pose: GhostPose,
+): GhostHit | null {
+  const crouched = (pose.flags & MOVE_FLAG.CROUCH) !== 0;
+  const top = crouched ? 1.02 : GHOST.bodyMaxY;
+  const headY = crouched ? 1.12 : GHOST.headCenterY;
+  const tBody = rayCapsule(
+    ox,
+    oy,
+    oz,
+    dx,
+    dy,
+    dz,
+    pose.x,
+    pose.y + GHOST.bodyMinY,
+    pose.z,
+    pose.x,
+    pose.y + top,
+    pose.z,
+    GHOST.radius,
+    maxDist,
+  );
+  const tHead = raySphere(
+    ox,
+    oy,
+    oz,
+    dx,
+    dy,
+    dz,
+    pose.x,
+    pose.y + headY,
+    pose.z,
+    GHOST.headRadius,
+    maxDist,
+  );
+  let t: number | null = null;
+  let headshot = false;
+  if (tHead !== null && (tBody === null || tHead <= tBody)) {
+    t = tHead;
+    headshot = true;
+  } else if (tBody !== null) {
+    t = tBody;
+  }
+  if (t === null) return null;
+  return { t, headshot, x: ox + dx * t, y: oy + dy * t, z: oz + dz * t };
 }
 
 /** Test a normalised ray against a ghost's combat capsule + head sphere. */

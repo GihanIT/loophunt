@@ -62,6 +62,8 @@ async function main(): Promise<void> {
   await A.page.click('#btn-create');
   await A.page.waitForSelector('#screen-lobby:not(.hidden)');
   const code = (await A.page.locator('#lobby-code').textContent())!.trim();
+  await A.page.click('#lobby-modes [data-mode="classic"]');
+  await A.page.waitForFunction(() => document.querySelector('#lobby-mode-label')?.textContent === 'CLASSIC DEATHMATCH');
   await B.page.click('#btn-join');
   await B.page.fill('#join-code', code);
   await B.page.click('#join-confirm');

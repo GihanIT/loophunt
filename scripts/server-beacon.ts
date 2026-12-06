@@ -102,6 +102,8 @@ async function main(): Promise<void> {
   const room = await waitFor<{ type: 'room'; code: string }>(A, (m) => m.type === 'room');
   B.ws.send(JSON.stringify({ type: 'joinRoom', code: room.code }));
   await waitFor(B, (m) => m.type === 'room');
+  A.ws.send(JSON.stringify({ type: 'setMode', mode: 'classic' }));
+  await new Promise((r) => setTimeout(r, 150));
   B.ws.send(JSON.stringify({ type: 'setReady', ready: true }));
   await sleep(150);
   A.ws.send(JSON.stringify({ type: 'startMatch' }));

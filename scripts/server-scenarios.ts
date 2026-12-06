@@ -144,6 +144,9 @@ async function main(): Promise<void> {
   const room = await waitFor<{ type: 'room'; code: string }>(A, (m) => m.type === 'room');
   B.ws.send(JSON.stringify({ type: 'joinRoom', code: room.code }));
   await waitFor(B, (m) => m.type === 'room');
+  // Preserve the classic scoring assertions in this regression scenario.
+  A.ws.send(JSON.stringify({ type: 'setMode', mode: 'classic' }));
+  await waitFor(A, (m) => m.type === 'room' && m.mode === 'classic');
   B.ws.send(JSON.stringify({ type: 'setReady', ready: true }));
   await sleep(150);
   A.ws.send(JSON.stringify({ type: 'startMatch' }));
@@ -249,6 +252,16 @@ async function main(): Promise<void> {
   await sleep(800);
   const hitAfter = A.messages.filter((m) => m.type === 'hitConfirm').length;
   assert(hitAfter === hitBefore, 'shooting a live pilot produced no ghost hit');
+  const backlash = await waitFor<{ type: 'backlash'; amount: number; health: number }>(
+    A,
+    (m) => m.type === 'backlash',
+    1500,
+  );
+  const healthAfterBacklash = latestState(A).players.find((t) => t[0] === A.id)?.[7];
+  const victimHealth = latestState(A).players.find((t) => t[0] === B.id)?.[7];
+  assert(backlash.amount === 12 && backlash.health === healthAfterBacklash, 'backlash damaged the shooter');
+  assert(healthAfterBacklash === 74, `shooter lost 12 integrity (${healthAfterBacklash})`);
+  assert(victimHealth === 86, `live pilot was not damaged by backlash (${victimHealth})`);
 
   // Now shoot the actual echo repeatedly until the owner is eliminated.
   const freshLoopB = [...B.messages]

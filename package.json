@@ -12,7 +12,7 @@
     "start": "tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e": "tsx scripts/browser-smoke.ts",
-    "qa:server": "tsx scripts/server-smoke.ts && tsx scripts/server-scenarios.ts && tsx scripts/server-combat.ts && tsx scripts/server-beacon.ts && tsx scripts/server-10p.ts",
+    "qa:server": "tsx scripts/server-smoke.ts && tsx scripts/server-scenarios.ts && tsx scripts/server-combat.ts && tsx scripts/server-beacon.ts && tsx scripts/server-anchor.ts && tsx scripts/server-10p.ts",
     "qa:browser": "tsx scripts/browser-smoke.ts && tsx scripts/browser-features.ts && tsx scripts/browser-quickplay.ts && tsx scripts/browser-menu.ts && tsx scripts/browser-maps.ts",
     "qa:perf": "tsx scripts/browser-perf.ts",
     "qa:production": "tsx scripts/browser-production.ts",

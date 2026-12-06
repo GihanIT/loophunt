@@ -320,3 +320,102 @@ Optional polish (visual pass on Foundry/Cryo lighting, assist feed, reconnect), 
 - Dev: Vite 8 on 5173, game server on 3001 via `/ws` proxy.
 - Production: `vite build` then `tsx server/index.ts` serving `dist/` on 3001.
 - No external services, databases or asset downloads at runtime.
+
+---
+
+# Phase 2 — Perfect Deception, Phase Backlash and Anchor Sync
+
+**Date:** 2026-12-06
+**Status:** Implemented, built and tested in real two-client browser and WebSocket sessions.
+
+## Features implemented
+
+### Identical live and echo bodies
+- Added a shared `PilotModel` used by both `LiveAvatars` and `GhostController`: same geometry, proportions, colour trim, solid materials, visibility and animation language.
+- Removed all enemy-facing identification: no nameplates, health bars, foot rings, trails, glows, additive hologram shader, echo-only materialisation or dissolve effects.
+- Kept owner-only echo identification: a small `YOUR ECHO` label visible only to its owner, plus the owner's own HUD health/echo readouts.
+- Live and echo animation now uses recorded flags for crouch, airborne/jump, sprint/firing-ready poses and walk speed. Echo animation derives its walk phase from loop time/speed; no random echo animation or path.
+- Added a `FIRING` flag to the player input flags so both live and echo bodies perform the same firing pose.
+- QA visual audit confirms enemy echoes have no owner label/ring/trail, live avatars have no nameplate, and both use `MeshStandardMaterial`.
+
+### Phase Backlash
+- Server ray-tests live player bodies in addition to echoes.
+- If a trigger pull intersects a live body and does not damage any echo, the shooter takes 12 HP self-damage.
+- Live bodies remain non-blocking; bullets pass through and can still hit an echo behind.
+- If any pellet hits an echo, no backlash is applied.
+- Shotguns aggregate to one backlash event per trigger pull.
+- Backlash can kill the shooter but never increments a killer's kills/score or generates assist credit.
+- Server-authoritative: victim health is never modified by this path.
+- Client feedback: orange screen pulse, `PHASE BACKLASH` notice/toast, warning sound, camera shake and immediate health update.
+- Backlash message is sent only to the shooter.
+
+### Anchor Sync — default game mode
+- Added mode selection to the lobby (`ANCHOR SYNC` default, `CLASSIC` optional), host-only.
+- Server tracks one active Anchor, its rotation time, contested state, per-player progress, lock counts and sudden death.
+- A player can capture only while their server-owned live body and active echo are both inside the Anchor. The alignment must hold continuously for 2.5 seconds.
+- Opponent live bodies or echoes in the zone pause all relevant progress; leaving, losing the echo or dying resets it.
+- Captures reset progress and rotate the Anchor; a 40-second fallback rotation also resets progress.
+- First to 3 locks ends the match. At time expiry, the unique lock leader wins; a tie enters sudden death (next lock wins, 60-second safety window).
+- Anchor progress and captures are fully server-computed; no client progress messages exist.
+- Anchor HUD panel shows alignment progress, contested state and lock count; ranking and scoreboard are ordered by locks. Combat statistics are kept out of the in-match scoreboard in Anchor mode.
+- Anchor results show locks, kills, deaths, damage and other post-match stats; no points. Winner title is `TIMELINE STABILISED`.
+- Classic Deathmatch remains available with the original score/beacon/paradox behavior.
+
+### Paradox Events
+- Added a server-side environmental overlap check: when a live body and an opposing echo occupy the same small space, a cosmetic `paradoxEvent` is broadcast with position/radius/seed only.
+- Client adds rings, particles, transient violet/cyan point lights, a subtle screen tint and a low paradox tone.
+- Environmental events do not damage, do not alter echo playback, and do not identify which body is real. Global cooldown is 22 seconds.
+- Existing echo-echo paradox collision damage remains as a tactical hazard; its score is classic-only.
+
+### Scoring and UI
+- Anchor mode removes kill/assist/beacon/paradox points from the match.
+- Kill feed remains informational (`ECHO SHATTERED` / death feed) without point rewards.
+- Health, timer, Anchor progress, lock counts and objective status are primary HUD elements.
+- Results are mode-aware for Anchor and Classic.
+- Menu/how-to/lobby copy updated for the deception, Backlash, Anchor rules and mode selection.
+- Shared protocol/types extended with game mode, anchor state, locks, backlash and paradox-event messages.
+
+## Files changed
+
+- Shared: `src/shared/constants.ts`, `types.ts`, `sim/raycast.ts`.
+- Server: `server/Room.ts`, `server/session.ts`, `server/validation.ts`.
+- Client: `src/client/world/PilotModel.ts` (new), `LiveAvatars.ts`, `src/client/temporal/GhostController.ts`, `core/Game.ts`, `player/PlayerController.ts`, `ui/HUD.ts`, `ui/MenuUI.ts`, `core/AudioManager.ts`, `world/Effects.ts`, `styles.css`.
+- Tests/QA: `scripts/server-anchor.ts` (new), `scripts/server-sudden.ts` (new), `scripts/browser-anchor.ts` (new), `scripts/server-scenarios.ts`, `scripts/server-beacon.ts`, `scripts/browser-features.ts`, `scripts/browser-death.ts`, `scripts/browser-results.ts`, `package.json`.
+- Docs: `README.md`, `DEVLOG.md`.
+
+## Tests performed and actual results
+
+| Test | Method | Result |
+| --- | --- | --- |
+| Typecheck | `npm run typecheck` | Clean |
+| Unit tests | `npm test` | **32/32 passing** |
+| Server smoke | `scripts/server-smoke.ts` | PASS |
+| Scenarios + Phase Backlash | `scripts/server-scenarios.ts` (classic scoring) | PASS; live-body shot produced no ghost hit, shooter 86→74, live victim stayed 86, elimination/respawn still pass |
+| Combat matrix | `scripts/server-combat.ts` | PASS |
+| Classic beacon scoring | `scripts/server-beacon.ts` | PASS |
+| Anchor Sync | `scripts/server-anchor.ts` | PASS; default anchor, 1.0s progress start, contested progress paused at 2334ms, resumed and captured, anchor rotated, progress reset |
+| Paradox event | within `server-anchor.ts` | PASS; live+echo overlap emitted a cosmetic event and dealt no damage |
+| Sudden death | `scripts/server-sudden.ts` with 30s match | PASS; 0-0 time expiry entered sudden death with 60s clock |
+| 10-player/host migration | `scripts/server-10p.ts` | PASS |
+| Two-client browser smoke | `scripts/browser-smoke.ts` | PASS, 0 errors |
+| Real-input features + visual audit + mode UI | `scripts/browser-features.ts` | PASS, 0 errors; default Anchor, owner-only self label, no enemy label/trail/ring, both standard materials, Anchor scoreboard has LOCKS only, host/non-host mode lock verified |
+| Anchor capture + results browser | `scripts/browser-anchor.ts` with 30s match | PASS, 0 errors; A captured 1 anchor and reached `YOU STABILISED THE TIMELINE`, no PTS/SCORE in anchor results |
+| Death/recon (Anchor) | `scripts/browser-death.ts` with test hook | PASS, 0 errors; deaths 1, kills 1, score 0 |
+| Classic results/rematch | `scripts/browser-results.ts` with 30s match + classic mode | PASS, 0 errors |
+| Menu persistence/invite/errors | `scripts/browser-menu.ts` | PASS, 0 errors |
+| Performance | `scripts/browser-perf.ts` on Intel UHD 1080p | Low ~59.8 FPS @0.76, Medium ~56.0 @0.72, High ~54.6 @0.64 |
+
+## Remaining issues
+
+- First-to-3 was implemented but the browser flow was validated with one capture and a time-expiry victory; a full three-capture match was not automated.
+- 40-second fallback Anchor rotation and lock-driven rotation after a capture were exercised for capture rotation; fallback rotation was not separately timed in an automated test.
+- Echo destruction resetting an in-progress Anchor sync is implemented but not isolated in an automated test.
+- Backlash lethal self-elimination and shotgun one-event aggregation are implemented but not isolated end-to-end tests yet.
+- No reconnect, teams, bots, spectators or matchmaking queues.
+- The debug QA API remains available in built clients; the server never trusts it, but it can reveal client state to a modified client.
+- Results use a 30 s match override for automation; the default 5-minute match clock shares the same path but was not waited out.
+- The current working tree has no commit.
+
+## Next milestone
+
+Optional production-hardening pass: gate the debug API in production builds, add reconnect/session recovery, add isolated tests for lethal backlash and the 3-lock win, time a full 5-minute anchor match, and do another performance/lighting pass.

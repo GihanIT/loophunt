@@ -13,6 +13,14 @@ export interface WeaponRuntime {
 
 export type WeaponStates = Record<WeaponId, WeaponRuntime>;
 
+export interface LiveHistorySample {
+  t: number;
+  x: number;
+  y: number;
+  z: number;
+  flags: number;
+}
+
 export interface Session {
   id: string;
   ws: WebSocket;
@@ -38,6 +46,8 @@ export interface Session {
   lastInputAt: number;
   lastInputSeq: number;
   rtt: number;
+  /** Short validated live-position history for Phase Backlash hit checks. */
+  history: LiveHistorySample[];
 
   // temporal recording
   buffer: LoopSampleLike[];
@@ -75,6 +85,11 @@ export interface Session {
   damageLog: Map<string, { amount: number; at: number }>;
   beaconClaims: Map<number, { loopId: number; cycle: number }>;
 
+  // Anchor Sync
+  anchorProgressMs: number;
+  anchorContested: boolean;
+  anchorLocks: number;
+
   // abuse protection
   msgWindowStart: number;
   msgCount: number;
@@ -108,6 +123,7 @@ export function makeSession(id: string, ws: WebSocket, send: (msg: ServerMessage
     lastInputAt: 0,
     lastInputSeq: 0,
     rtt: 0,
+    history: [],
     buffer: [],
     recordStartAt: 0,
     nextSampleAt: 0,
@@ -136,6 +152,9 @@ export function makeSession(id: string, ws: WebSocket, send: (msg: ServerMessage
     weaponKills: {},
     damageLog: new Map(),
     beaconClaims: new Map(),
+    anchorProgressMs: 0,
+    anchorContested: false,
+    anchorLocks: 0,
     msgWindowStart: 0,
     msgCount: 0,
   };

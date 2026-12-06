@@ -206,13 +206,15 @@ async function main(): Promise<void> {
         flags: 1,
       }),
     );
-    const after = await waitFor<StateMessage>(A, (m) => m.type === 'state' && m.t > latestT, 2000);
-    const atA2 = after.players.find((t) => t[0] === ownerA);
-    // The authoritative stream advances at 20Hz; allow it a couple of ticks to land.
-    await delay(80);
-    const settled = A.messages.filter((m): m is StateMessage => m.type === 'state').sort((a, b) => b.t - a.t)[0];
-    const atA3 = settled.players.find((t) => t[0] === ownerA);
-    assert(!!atA2 && !!atA3 && Math.abs(atA3[1] - nx) < 0.05, 'validated movement accepted and replicated');
+    const moved = await waitFor<StateMessage>(
+      A,
+      (m) =>
+        m.type === 'state' &&
+        m.t > latestT &&
+        Math.abs((m.players.find((t) => t[0] === ownerA)?.[1] ?? -999) - nx) < 0.05,
+      3000,
+    ).catch(() => null);
+    assert(!!moved, 'validated movement accepted and replicated');
   }
 
   console.log('\nSMOKE PASS');

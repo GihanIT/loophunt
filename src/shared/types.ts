@@ -4,6 +4,7 @@ import type { StatusCode } from './constants';
 export type { WeaponId };
 
 export type MapId = 'neon-foundry' | 'orbital-rift' | 'cryo-vault';
+export type GameMode = 'anchor' | 'classic';
 
 export interface Vec3 {
   x: number;
@@ -64,6 +65,7 @@ export interface RoomState {
   code: string;
   hostId: string;
   mapId: MapId;
+  mode: GameMode;
   players: LobbyPlayer[];
   maxPlayers: number;
   open: boolean;
@@ -89,6 +91,7 @@ export type PlayerTuple = [
   ping: number,
   respawnIn: number,
   reconIn: number,
+  anchorLocks: number,
 ];
 
 export interface SelfState {
@@ -118,6 +121,19 @@ export interface SelfState {
   assists: number;
   score: number;
   paradoxes: number;
+  anchorProgressMs: number;
+  anchorContested: boolean;
+  anchorLocks: number;
+}
+
+export interface AnchorState {
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  rotateAt: number;
+  contested: boolean;
+  suddenDeath: boolean;
 }
 
 export interface BeaconState {
@@ -135,6 +151,9 @@ export interface StateMessage {
   type: 'state';
   t: number;
   phase: MatchPhase;
+  mode: GameMode;
+  anchor: AnchorState | null;
+  suddenDeath: boolean;
   countdownEndsAt: number;
   warmupEndsAt: number;
   matchEndsAt: number;
@@ -154,6 +173,7 @@ export interface RosterEntry {
 export interface BeginMatchMessage {
   type: 'beginMatch';
   mapId: MapId;
+  mode: GameMode;
   serverTime: number;
   countdownEndsAt: number;
   warmupEndsAt: number;
@@ -214,7 +234,7 @@ export interface HurtMessage {
   dirX: number;
   dirZ: number;
   health: number;
-  source: 'weapon' | 'grenade' | 'paradox';
+  source: 'weapon' | 'grenade' | 'paradox' | 'backlash';
 }
 
 export interface ElimMessage {
@@ -223,7 +243,7 @@ export interface ElimMessage {
   killerName: string;
   victimId: string;
   victimName: string;
-  weapon: WeaponId | 'paradox' | 'grenade';
+  weapon: WeaponId | 'paradox' | 'grenade' | 'backlash';
   headshot: boolean;
   x: number;
   y: number;
@@ -247,6 +267,37 @@ export interface ParadoxMessage {
   y: number;
   z: number;
   damage: number;
+}
+
+export interface BacklashMessage {
+  type: 'backlash';
+  amount: number;
+  health: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface AnchorLockMessage {
+  type: 'anchorLock';
+  playerId: string;
+  playerName: string;
+  locks: number;
+  index: number;
+  x: number;
+  y: number;
+  z: number;
+  suddenDeath: boolean;
+}
+
+export interface ParadoxEventMessage {
+  type: 'paradoxEvent';
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  seed: number;
 }
 
 export interface BeaconScoreMessage {
@@ -301,12 +352,14 @@ export interface MatchResultPlayer {
   assists: number;
   paradoxes: number;
   beaconScores: number;
+  locks: number;
   bestWeapon: WeaponId | 'grenade' | '';
   damageDealt: number;
 }
 
 export interface ResultsMessage {
   type: 'results';
+  mode: GameMode;
   winnerId: string | null;
   players: MatchResultPlayer[];
   serverTime: number;
@@ -357,6 +410,9 @@ export type ServerMessage =
   | ElimMessage
   | RespawnMessage
   | ParadoxMessage
+  | BacklashMessage
+  | AnchorLockMessage
+  | ParadoxEventMessage
   | BeaconScoreMessage
   | ScanMessage
   | GrenadeSpawnMessage
@@ -451,6 +507,7 @@ export type ClientMessage =
   | { type: 'quickPlay' }
   | { type: 'setReady'; ready: boolean }
   | { type: 'setMap'; mapId: MapId }
+  | { type: 'setMode'; mode: GameMode }
   | { type: 'startMatch' }
   | { type: 'rematch' }
   | { type: 'backToLobby' }

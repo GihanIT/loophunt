@@ -2,7 +2,7 @@ import { GAMEPLAY } from '../src/shared/config/gameplay';
 import { WEAPONS, type WeaponId } from '../src/shared/config/weapons';
 import { PLAYER_COLORS } from '../src/shared/constants';
 import { angleBetweenDeg, normalize3 } from '../src/shared/sim/raycast';
-import type { MapId } from '../src/shared/types';
+import type { GameMode, MapId } from '../src/shared/types';
 
 const MAP_IDS: MapId[] = ['neon-foundry', 'orbital-rift', 'cryo-vault'];
 
@@ -26,6 +26,10 @@ export function sanitizeColor(raw: unknown, fallback: string = PLAYER_COLORS[0])
 export function sanitizeLoadout(raw: unknown): WeaponId {
   if (typeof raw === 'string' && raw in WEAPONS) return raw as WeaponId;
   return 'pulse';
+}
+
+export function sanitizeGameMode(raw: unknown): GameMode {
+  return raw === 'classic' ? 'classic' : 'anchor';
 }
 
 export function sanitizeMapId(raw: unknown): MapId | null {

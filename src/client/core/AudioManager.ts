@@ -13,6 +13,7 @@ export type SoundName =
   | 'headshot'
   | 'kill'
   | 'hurt'
+  | 'backlash'
   | 'elim'
   | 'respawn'
   | 'paradox'
@@ -264,6 +265,11 @@ export class AudioManager {
       case 'kill':
         this.tone(dest, { type: 'sine', f0: 900, f1: 520, dur: 0.1, gain: 0.16 * vol });
         this.tone(dest, { type: 'sine', f0: 600, f1: 300, dur: 0.16, gain: 0.12 * vol, when: 0.08 });
+        break;
+      case 'backlash':
+        this.tone(dest, { type: 'sawtooth', f0: 240, f1: 90, dur: 0.22, gain: 0.22 * vol });
+        this.noise(dest, { dur: 0.24, gain: 0.2 * vol, type: 'highpass', freq: 1800, freqEnd: 500 });
+        this.tone(dest, { type: 'sine', f0: 70, f1: 40, dur: 0.28, gain: 0.2 * vol });
         break;
       case 'hurt':
         this.tone(dest, { type: 'sine', f0: 90, f1: 50, dur: 0.16, gain: 0.3 * vol });

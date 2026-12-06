@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   MOVE,
-  SCORE,
   STATUS,
   TAU,
   clamp,
@@ -14,12 +13,14 @@ import { decodeLoop } from '@shared/temporal/encoding';
 import { rayGhost, raycastWorld, normalize3 } from '@shared/sim/raycast';
 import type { Collider } from '@shared/sim/collision';
 import type {
+  AnchorState,
   BeaconState,
   BeginMatchMessage,
   ClientMessage,
   ElimMessage,
   ErrorMessage,
   ExplosionMessage,
+  GameMode,
   GrenadeSpawnMessage,
   LoopData,
   LoopWireMessage,
@@ -97,6 +98,9 @@ function defaultSelf(): SelfState {
     assists: 0,
     score: 0,
     paradoxes: 0,
+    anchorProgressMs: 0,
+    anchorContested: false,
+    anchorLocks: 0,
   };
 }
 
@@ -133,6 +137,7 @@ export class Game {
   private roster = new Map<string, RosterEntry>();
 
   private mapId: MapId = 'neon-foundry';
+  private matchMode: GameMode = 'anchor';
   private mapDef: MapDefinition = getMap('neon-foundry');
   private colliders: Collider[] = getMapColliders('neon-foundry');
 
@@ -163,6 +168,7 @@ export class Game {
   private lastSelfStatus: number = STATUS.COUNTDOWN;
   private awaitingSpawn = false;
   private inspectMode = false;
+  private debugMoveActive = false;
 
   private scoreboardHeld = false;
   private paused = false;
@@ -203,6 +209,9 @@ export class Game {
       },
       onSetMap: (mapId) => {
         this.net.send({ type: 'setMap', mapId });
+      },
+      onSetMode: (mode) => {
+        this.net.send({ type: 'setMode', mode });
       },
       onProfileChange: () => this.onProfileChange(),
       onSettingsChange: () => this.applySettings(),
@@ -422,6 +431,7 @@ export class Game {
 
   private enterLobbyFromRoom(msg: RoomMessage): void {
     this.room = msg;
+    this.matchMode = msg.mode;
     this.roomCode = msg.code;
     this.myId = this.net.playerId || this.myId;
     this.isHost = msg.hostId === this.myId;
@@ -460,6 +470,7 @@ export class Game {
 
   private handleRoom(msg: RoomMessage): void {
     this.room = msg;
+    this.matchMode = msg.mode;
     this.roomCode = msg.code;
     this.myId = this.net.playerId || this.myId;
     this.isHost = msg.hostId === this.myId;
@@ -510,6 +521,7 @@ export class Game {
     this.myId = this.net.playerId || this.myId;
     this.isHost = msg.hostId === this.myId;
     this.mapId = msg.mapId;
+    this.matchMode = msg.mode;
     this.mapDef = getMap(msg.mapId);
     this.colliders = getMapColliders(msg.mapId);
     this.roster = new Map(msg.roster.map((r) => [r.id, { id: r.id, name: r.name, color: r.color, loadout: r.loadout }]));
@@ -561,6 +573,7 @@ export class Game {
 
   private handleResults(msg: ResultsMessage): void {
     this.results = msg;
+    this.matchMode = msg.mode;
     const wasGame = this.mode === 'game';
     this.mode = 'results';
     this.paused = false;
@@ -660,6 +673,15 @@ export class Game {
       case 'shot':
         this.handleRemoteShot(msg);
         break;
+      case 'backlash':
+        this.handleBacklash(msg);
+        break;
+      case 'anchorLock':
+        this.handleAnchorLock(msg);
+        break;
+      case 'paradoxEvent':
+        this.handleParadoxEvent(msg);
+        break;
       case 'hitConfirm':
         this.ui.hud.hitmarker(msg.headshot, msg.killed);
         if (msg.killed) this.audio.play('kill');
@@ -716,6 +738,7 @@ export class Game {
   private handleState(msg: StateMessage): void {
     if (this.mode !== 'game' && this.mode !== 'results') return;
     this.snapshot = msg;
+    this.matchMode = msg.mode;
     this.matchPhase = msg.phase;
     this.countdownEndsAt = msg.countdownEndsAt;
     this.warmupEndsAt = msg.warmupEndsAt;
@@ -741,6 +764,7 @@ export class Game {
         health: t[7],
         respawnIn: t[16],
         reconIn: t[17],
+        locks: t[18],
       };
     });
 
@@ -836,8 +860,45 @@ export class Game {
       headshot: msg.headshot,
     });
     if (isSelfKiller) {
-      this.ui.hud.notify(`ELIMINATION +${SCORE.elimination}`, 'good');
+      if (this.matchMode === 'classic') {
+        this.ui.hud.notify('ELIMINATION +100', 'good');
+      } else {
+        this.ui.hud.centerNotice('ECHO SHATTERED', `${msg.victimName}'S LOOP COLLAPSED`, 1500);
+      }
     }
+  }
+
+  private handleBacklash(msg: { amount: number; health: number; x: number; y: number; z: number }): void {
+    this.audio.play('backlash');
+    this.ui.hud.flashScreen('#ff9b45', 0.34);
+    this.ui.hud.centerNotice('PHASE BACKLASH', `LIVE SIGNAL — ${Math.round(msg.amount)} INTEGRITY LOST`, 1600);
+    this.ui.hud.notify(`PHASE BACKLASH -${Math.round(msg.amount)}`, 'warn');
+    this.player.addShake(0.22);
+  }
+
+  private handleAnchorLock(msg: { playerId: string; playerName: string; locks: number; index: number; x: number; y: number; z: number; suddenDeath: boolean }): void {
+    const player = this.roster.get(msg.playerId);
+    const pos = new THREE.Vector3(msg.x, msg.y, msg.z);
+    this.effects?.beacon(pos, player?.color ? new THREE.Color(player.color).getHex() : 0x37f0ff);
+    this.audio.play('beacon', { pos });
+    this.ui.hud.addFeed({
+      kind: 'info',
+      text: `${msg.playerName} LOCKED ANCHOR ${msg.locks}/3`,
+      color: player?.color ?? '#37f0ff',
+    });
+    if (msg.playerId === this.myId) {
+      this.ui.hud.centerNotice('ANCHOR SYNCED', `${msg.locks} / 3 ANCHORS SECURED`, 1900);
+    } else if (msg.suddenDeath) {
+      this.ui.hud.centerNotice('SUDDEN DEATH', `${msg.playerName} TOOK THE ANCHOR`, 1900);
+    }
+  }
+
+  private handleParadoxEvent(msg: { id: number; x: number; y: number; z: number; radius: number; seed: number }): void {
+    const pos = new THREE.Vector3(msg.x, msg.y, msg.z);
+    this.effects?.paradoxEvent(pos, msg.radius, msg.seed);
+    const dist = this.camera.position.distanceTo(pos);
+    this.audio.play('paradox', { pos, volume: clamp(0.7 - dist / 70, 0.2, 0.7) });
+    if (dist < 18) this.ui.hud.flashScreen('#b768ff', 0.16);
   }
 
   private handleRespawn(msg: { id: string; x: number; y: number; z: number }): void {
@@ -1267,6 +1328,7 @@ export class Game {
     }
 
     this.viewModel.triggerFire();
+    this.player.markFiring(now);
     this.audio.play(this.currentWeapon as SoundName);
     this.player.pitch = clamp(
       this.player.pitch + cfg.kickPitch * 0.35 * DEG,
@@ -1436,7 +1498,7 @@ export class Game {
     if (this.ui.hud.lockVisible && this.input.aiming) this.ui.hud.showLockOverlay(false);
 
     // Send movement at a fixed 30 Hz.
-    if (canPlay && this.snapshot && this.net.connected) {
+    if (canPlay && this.snapshot && this.net.connected && !this.debugMoveActive) {
       this.inputAccum += dt;
       if (this.inputAccum >= 1 / 30) {
         this.inputAccum = 0;
@@ -1476,17 +1538,10 @@ export class Game {
     }
     if (this.avatars) {
       const views: AvatarView[] = [];
-      const suppress = new Set<string>();
-      const nowServer = this.net.serverNow();
       for (const t of this.playerTuples.values()) {
         views.push({ id: t[0], x: t[1], y: t[2], z: t[3], yaw: t[4], status: t[8], flags: t[6] });
-        const loop = this.loops.get(t[9]);
-        if (loop) {
-          const pose = loopPoseAt(loop, nowServer);
-          if (Math.hypot(pose.x - t[1], pose.y - t[2], pose.z - t[3]) < 4) suppress.add(t[0]);
-        }
       }
-      this.avatars.update(dt, views, this.myId, this.camera.position, suppress);
+      this.avatars.update(dt, views, this.myId);
     }
     if (this.mapBuilder) {
       this.mapBuilder.update(dt, performance.now(), this.snapshot?.beacons ?? null);
@@ -1550,6 +1605,9 @@ export class Game {
       self,
       players: this.hudPlayers,
       beacons: this.snapshot?.beacons ?? [],
+      mode: this.matchMode,
+      anchor: this.snapshot?.anchor ?? null,
+      suddenDeath: this.snapshot?.suddenDeath ?? false,
       myId: this.myId,
       mapName: this.mapDef.name,
       roomCode: this.roomCode,
@@ -1605,6 +1663,9 @@ export class Game {
         player: { x: this.player.pos.x, y: this.player.pos.y, z: this.player.pos.z, yaw: this.player.yaw, pitch: this.player.pitch, grounded: this.player.grounded },
         camera: { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z },
         matchEndsAt: this.matchEndsAt,
+        matchMode: this.matchMode,
+        anchor: this.snapshot?.anchor ?? null,
+        suddenDeath: this.snapshot?.suddenDeath ?? false,
         serverNow: this.net.serverNow(),
         self: this.selfSnapshot,
         selfTuple: this.selfTuple,
@@ -1618,6 +1679,46 @@ export class Game {
         results: this.results !== null,
         inspectMode: this.inspectMode,
         settingsOpen: this.ui.menu.settingsOpen,
+      }),
+      autoWalkTo: async (x: number, y: number, z: number): Promise<void> => {
+        if (this.mode !== 'game' || this.matchPhase !== 'active') return;
+        const start = this.player.pos.clone();
+        const dist = Math.hypot(x - start.x, z - start.z);
+        const steps = Math.max(1, Math.ceil(dist / 0.22));
+        this.debugMoveActive = true;
+        this.player.yaw = Math.atan2(-(x - start.x), -(z - start.z));
+        try {
+          for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const px = start.x + (x - start.x) * t;
+            const py = start.y + (y - start.y) * t;
+            const pz = start.z + (z - start.z) * t;
+            this.player.pos.set(px, py, pz);
+            this.player.vel.set(0, 0, 0);
+            this.player.applyCamera(this.camera);
+            this.net.send({
+              type: 'input',
+              seq: ++this.inputSeq,
+              x: px,
+              y: py,
+              z: pz,
+              yaw: this.player.yaw,
+              pitch: 0,
+              flags: 0,
+            });
+            await new Promise((r) => window.setTimeout(r, 34));
+          }
+          this.player.pos.set(x, y, z);
+          this.player.applyCamera(this.camera);
+        } finally {
+          this.debugMoveActive = false;
+        }
+      },
+      getVisualAudit: () => ({
+        ghosts: this.ghosts?.audit() ?? [],
+        avatars: this.avatars?.audit() ?? [],
+        mode: this.matchMode,
+        anchor: this.snapshot?.anchor ?? null,
       }),
       getGhosts: () => {
         const now = this.net.serverNow();

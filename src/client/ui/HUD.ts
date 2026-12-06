@@ -1,12 +1,13 @@
-import { MAX_HEALTH, STATUS, clamp } from '@shared/constants';
+import { ANCHOR, MAX_HEALTH, STATUS, clamp } from '@shared/constants';
 import { WEAPONS, WEAPON_LIST, type WeaponId } from '@shared/config/weapons';
-import type { BeaconState, MatchResultPlayer, ResultsMessage, SelfState } from '@shared/types';
+import type { AnchorState, BeaconState, GameMode, MatchResultPlayer, ResultsMessage, SelfState } from '@shared/types';
 
 export interface HudPlayer {
   id: string;
   name: string;
   color: string;
   score: number;
+  locks: number;
   kills: number;
   deaths: number;
   assists: number;
@@ -27,6 +28,9 @@ export interface HudView {
   self: SelfState;
   players: HudPlayer[];
   beacons: BeaconState[];
+  mode: GameMode;
+  anchor: AnchorState | null;
+  suddenDeath: boolean;
   myId: string;
   mapName: string;
   roomCode: string;
@@ -54,7 +58,7 @@ export interface FeedEntry {
   killerColor?: string;
   victimName?: string;
   victimColor?: string;
-  weapon?: WeaponId | 'grenade' | 'paradox';
+  weapon?: WeaponId | 'grenade' | 'paradox' | 'backlash';
   headshot?: boolean;
   kind?: 'kill' | 'beacon' | 'paradox' | 'info';
   text?: string;
@@ -73,10 +77,16 @@ const TEMPLATE = `
     <div class="match-panel">
       <div class="eyebrow">ARENA // <span id="hud-map">NEON FOUNDRY</span></div>
       <div class="timer-line"><span id="hud-timer">5:00</span><span class="phase-tag" id="hud-phase">DEPLOY</span></div>
-      <div class="beacon-line"><span class="pulse-dot"></span><span id="hud-beacons">2 BEACONS ACTIVE</span><span id="hud-room"></span></div>
+      <div class="beacon-line"><span class="pulse-dot"></span><span id="hud-beacons">ANCHOR SYNC</span><span id="hud-room"></span></div>
     </div>
     <div class="rank-panel" id="hud-rank"></div>
     <div class="killfeed" id="killfeed"></div>
+  </div>
+
+  <div class="anchor-panel hidden" id="anchor-panel">
+    <div class="anchor-panel-head"><span>ANCHOR SYNC</span><b id="anchor-state">ALIGN</b></div>
+    <div class="anchor-progress"><i id="anchor-fill"></i></div>
+    <div class="anchor-panel-sub" id="anchor-sub">BODY + ECHO IN ZONE</div>
   </div>
 
   <div class="crosshair" id="crosshair">
@@ -163,10 +173,10 @@ const TEMPLATE = `
         <div><div class="eyebrow">LIVE TELEMETRY</div><h2>SCOREBOARD</h2></div>
         <div class="sb-room" id="scoreboard-room"></div>
       </header>
-      <div class="sb-table-wrap"><table class="sb-table"><thead><tr>
-        <th>#</th><th>PILOT</th><th>SCORE</th><th>K</th><th>D</th><th>A</th><th>⧗</th><th>PING</th><th>STATUS</th>
+      <div class="sb-table-wrap"><table class="sb-table"><thead><tr id="scoreboard-head">
+        <th>#</th><th>PILOT</th><th>LOCKS</th><th>STATUS</th><th>PING</th>
       </tr></thead><tbody id="scoreboard-body"></tbody></table></div>
-      <footer>HOLD <kbd>TAB</kbd> TO VIEW · LIVE FREE-FOR-ALL</footer>
+      <footer>HOLD <kbd>TAB</kbd> TO VIEW · ANCHOR SYNC</footer>
     </div>
   </div>
 
@@ -308,6 +318,7 @@ export class HUD {
     this.q('#pause-overlay').classList.add('hidden');
     this.q('#scoreboard').classList.add('hidden');
     this.q('#death-overlay').classList.add('hidden');
+    this.q('#anchor-panel').classList.add('hidden');
     this.q('#lock-overlay').classList.remove('hidden');
     this.root.classList.remove('is-paused', 'is-dead');
     this.resultsVisible = false;
@@ -350,7 +361,7 @@ export class HUD {
       phaseText = 'INITIAL SYNC';
     } else if (phase === 'active') {
       timerText = fmtClock(v.matchEndsAt - v.serverNow);
-      phaseText = 'LIVE';
+      phaseText = v.suddenDeath ? 'SUDDEN DEATH' : 'LIVE';
     } else if (phase === 'ended') {
       timerText = '0:00';
       phaseText = 'COMPLETE';
@@ -363,13 +374,45 @@ export class HUD {
     if (phaseEl.textContent !== phaseText) phaseEl.textContent = phaseText;
     phaseEl.dataset.phase = phase;
 
-    // beacons
-    const activeBeacons = v.beacons.filter((b) => b.active).length;
-    const rotateIn = v.beacons[0]?.rotateAt ? Math.max(0, Math.ceil((v.beacons[0].rotateAt - v.serverNow) / 1000)) : 0;
-    const beaconText = `${activeBeacons} BEACON${activeBeacons === 1 ? '' : 'S'} ACTIVE · ROTATE ${rotateIn}s`;
-    if (beaconText !== this.lastBeaconText) {
-      this.q('#hud-beacons').textContent = beaconText;
-      this.lastBeaconText = beaconText;
+    // objective / beacons
+    const anchorPanel = this.q('#anchor-panel');
+    if (v.mode === 'anchor') {
+      const anchor = v.anchor;
+      anchorPanel.classList.toggle('hidden', !anchor);
+      if (anchor) {
+        const rotateIn = Math.max(0, Math.ceil((anchor.rotateAt - v.serverNow) / 1000));
+        const line = v.suddenDeath
+          ? 'SUDDEN DEATH · NEXT ANCHOR WINS'
+          : anchor.contested
+            ? 'ANCHOR CONTESTED · SYNC PAUSED'
+            : `ANCHOR ACTIVE · SHIFTS IN ${rotateIn}s`;
+        if (line !== this.lastBeaconText) {
+          this.q('#hud-beacons').textContent = line;
+          this.lastBeaconText = line;
+        }
+        const prog = clamp(self.anchorProgressMs / ANCHOR.captureMs, 0, 1);
+        this.q('#anchor-fill').style.width = `${prog * 100}%`;
+        const status = v.suddenDeath
+          ? 'SUDDEN DEATH'
+          : self.anchorContested
+            ? 'CONTESTED'
+            : self.anchorProgressMs > 0
+              ? 'SYNCING'
+              : 'ALIGN';
+        this.q('#anchor-state').textContent = status;
+        this.q('#anchor-sub').textContent = self.anchorContested
+          ? `OPPONENT IN ZONE · ${self.anchorLocks}/${ANCHOR.targetLocks} LOCKS`
+          : `${self.anchorProgressMs > 0 ? 'BODY + ECHO ALIGNED' : 'BODY + ECHO REQUIRED'} · ${self.anchorLocks}/${ANCHOR.targetLocks} LOCKS`;
+      }
+    } else {
+      anchorPanel.classList.add('hidden');
+      const activeBeacons = v.beacons.filter((b) => b.active).length;
+      const rotateIn = v.beacons[0]?.rotateAt ? Math.max(0, Math.ceil((v.beacons[0].rotateAt - v.serverNow) / 1000)) : 0;
+      const beaconText = `${activeBeacons} BEACON${activeBeacons === 1 ? '' : 'S'} ACTIVE · ROTATE ${rotateIn}s`;
+      if (beaconText !== this.lastBeaconText) {
+        this.q('#hud-beacons').textContent = beaconText;
+        this.lastBeaconText = beaconText;
+      }
     }
 
     // ranking
@@ -482,9 +525,11 @@ export class HUD {
   }
 
   private updateRanking(v: HudView): void {
-    const sorted = [...v.players].sort((a, b) => b.score - a.score || b.kills - a.kills);
+    const sorted = [...v.players].sort((a, b) =>
+      v.mode === 'anchor' ? b.locks - a.locks || a.name.localeCompare(b.name) : b.score - a.score || b.kills - a.kills,
+    );
     const top = sorted.slice(0, 3);
-    const key = top.map((p) => `${p.id}:${p.score}`).join('|') + `|${v.myId}`;
+    const key = top.map((p) => `${p.id}:${v.mode === 'anchor' ? p.locks : p.score}`).join('|') + `|${v.myId}|${v.mode}`;
     if (key === this.lastRankKey) return;
     this.lastRankKey = key;
     const wrap = this.q('#hud-rank');
@@ -503,7 +548,7 @@ export class HUD {
       name.textContent = p.name;
       const score = document.createElement('span');
       score.className = 'rank-score';
-      score.textContent = String(p.score);
+      score.textContent = v.mode === 'anchor' ? `${p.locks} LOCK` : String(p.score);
       row.append(rank, dot, name, score);
       wrap.appendChild(row);
     }
@@ -670,22 +715,25 @@ export class HUD {
     if (entry.kind === 'beacon') {
       el.classList.add('beacon');
       el.innerHTML = `<span class="feed-beacon">◈</span><span class="feed-text"></span>`;
-      (el.querySelector('.feed-text') as HTMLElement).textContent = entry.text ?? 'BEACON SYNCHRONISED';
+      (el.querySelector('.feed-text') as HTMLElement).textContent = entry.text ?? 'ANCHOR SYNCHRONISED';
       el.style.setProperty('--pcolor', entry.color ?? '#37f0ff');
     } else if (entry.kind === 'info') {
       el.classList.add('info');
       el.textContent = entry.text ?? '';
     } else {
-      const w = entry.weapon ? WEAPONS[entry.weapon as WeaponId] : null;
-      const glyph = entry.weapon === 'paradox' ? '⧗' : entry.weapon === 'grenade' ? '◉' : (w?.icon ?? '•');
+      const w = entry.weapon && entry.weapon !== 'backlash' ? WEAPONS[entry.weapon as WeaponId] : null;
+      const glyph =
+        entry.weapon === 'paradox' ? '⧗' : entry.weapon === 'grenade' ? '◉' : entry.weapon === 'backlash' ? '⤫' : (w?.icon ?? '•');
       el.innerHTML = `<span class="feed-killer"></span><span class="feed-weapon"></span><span class="feed-victim"></span>${entry.headshot ? '<span class="feed-hs">HEAD</span>' : ''}`;
       if (entry.weapon === 'paradox') el.classList.add('paradox');
+      if (entry.weapon === 'backlash') el.classList.add('backlash');
       const killer = el.querySelector('.feed-killer') as HTMLElement;
       killer.textContent = entry.killerName ?? '?';
       killer.style.color = entry.killerColor ?? '#dff4ff';
       const weapon = el.querySelector('.feed-weapon') as HTMLElement;
       weapon.textContent = glyph;
-      weapon.style.color = entry.weapon === 'paradox' ? '#ff5bd5' : (w?.css ?? '#9adfff');
+      weapon.style.color =
+        entry.weapon === 'paradox' ? '#ff5bd5' : entry.weapon === 'backlash' ? '#ff9b45' : (w?.css ?? '#9adfff');
       const victim = el.querySelector('.feed-victim') as HTMLElement;
       victim.textContent = entry.victimName ?? '?';
       victim.style.color = entry.victimColor ?? '#dff4ff';
@@ -736,7 +784,14 @@ export class HUD {
   }
 
   private buildScoreboard(v: HudView): void {
-    const sorted = [...v.players].sort((a, b) => b.score - a.score || b.kills - a.kills);
+    const anchor = v.mode === 'anchor';
+    const sorted = [...v.players].sort((a, b) =>
+      anchor ? b.locks - a.locks || a.name.localeCompare(b.name) : b.score - a.score || b.kills - a.kills,
+    );
+    const head = this.q('#scoreboard-head');
+    head.innerHTML = anchor
+      ? '<th>#</th><th>PILOT</th><th>LOCKS</th><th>STATUS</th><th>PING</th>'
+      : '<th>#</th><th>PILOT</th><th>SCORE</th><th>K</th><th>D</th><th>A</th><th>⧗</th><th>PING</th><th>STATUS</th>';
     const body = this.q('#scoreboard-body');
     body.innerHTML = '';
     sorted.forEach((p, i) => {
@@ -748,11 +803,18 @@ export class HUD {
           : p.status === STATUS.RECON
             ? `RECONSTRUCTING ${(p.reconIn / 1000).toFixed(1)}s`
             : 'ECHO ACTIVE';
-      tr.innerHTML = `<td>${i + 1}</td><td class="sb-pilot"><i style="background:${p.color};box-shadow:0 0 8px ${p.color}"></i><span class="sb-name"></span></td><td class="sb-score">${p.score}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td><td>${p.paradoxes}</td><td class="sb-ping">${Math.round(p.ping)}</td><td class="sb-status ${p.status === STATUS.DEAD ? 'dead' : p.status === STATUS.RECON ? 'recon' : ''}">${status}</td>`;
+      if (anchor) {
+        tr.innerHTML = `<td>${i + 1}</td><td class="sb-pilot"><i style="background:${p.color};box-shadow:0 0 8px ${p.color}"></i><span class="sb-name"></span></td><td class="sb-score">${p.locks}</td><td class="sb-status ${p.status === STATUS.DEAD ? 'dead' : p.status === STATUS.RECON ? 'recon' : ''}">${status}</td><td class="sb-ping">${Math.round(p.ping)}</td>`;
+      } else {
+        tr.innerHTML = `<td>${i + 1}</td><td class="sb-pilot"><i style="background:${p.color};box-shadow:0 0 8px ${p.color}"></i><span class="sb-name"></span></td><td class="sb-score">${p.score}</td><td>${p.kills}</td><td>${p.deaths}</td><td>${p.assists}</td><td>${p.paradoxes}</td><td class="sb-ping">${Math.round(p.ping)}</td><td class="sb-status ${p.status === STATUS.DEAD ? 'dead' : p.status === STATUS.RECON ? 'recon' : ''}">${status}</td>`;
+      }
       (tr.querySelector('.sb-name') as HTMLElement).textContent = p.name;
       body.appendChild(tr);
     });
     this.q('#scoreboard-room').textContent = v.roomCode ? `ROOM ${v.roomCode}` : '';
+    this.q('#scoreboard footer').innerHTML = anchor
+      ? `HOLD <kbd>TAB</kbd> TO VIEW · ANCHOR SYNC · FIRST TO ${ANCHOR.targetLocks}`
+      : 'HOLD <kbd>TAB</kbd> TO VIEW · CLASSIC DEATHMATCH';
   }
 
   // --------------------------------------------------------------- results
@@ -764,15 +826,22 @@ export class HUD {
     this.paused = false;
     this.q('#scoreboard').classList.add('hidden');
     this.scoreboardVisible = false;
+    this.q('#anchor-panel').classList.add('hidden');
     const overlay = this.q('#results-overlay');
     overlay.classList.remove('hidden');
     this.root.classList.add('is-results');
     this.root.classList.remove('is-dead');
 
-    const winner = results.players.find((p) => p.id === results.winnerId) ?? results.players[0];
+    const anchor = results.mode === 'anchor';
+    const winner = results.players.find((p) => p.id === results.winnerId) ?? null;
     const titleEl = this.q('#results-title');
     const winnerEl = this.q('#results-winner');
-    titleEl.textContent = winner && winner.id === myId ? 'YOU ARE THE TEMPORAL CHAMPION' : 'TEMPORAL CHAMPION';
+    if (anchor) {
+      titleEl.textContent =
+        winner && winner.id === myId ? 'YOU STABILISED THE TIMELINE' : winner ? 'TIMELINE STABILISED' : 'TIMELINE UNRESOLVED';
+    } else {
+      titleEl.textContent = winner && winner.id === myId ? 'YOU ARE THE TEMPORAL CHAMPION' : 'TEMPORAL CHAMPION';
+    }
     winnerEl.innerHTML = '';
     if (winner) {
       winnerEl.style.setProperty('--pcolor', winner.color);
@@ -780,22 +849,28 @@ export class HUD {
       name.textContent = winner.name;
       name.style.color = winner.color;
       const score = document.createElement('span');
-      score.textContent = `${winner.score} PTS`;
+      score.textContent = anchor ? `${winner.locks} ANCHOR${winner.locks === 1 ? '' : 'S'}` : `${winner.score} PTS`;
       winnerEl.append(name, score);
+    } else {
+      winnerEl.innerHTML = '<span>NO STABLE TIMELINE</span>';
     }
 
     const table = this.q('#results-table');
     table.innerHTML = '';
     const header = document.createElement('div');
     header.className = 'res-row res-head';
-    header.innerHTML = `<span>#</span><span>PILOT</span><span>SCORE</span><span>K / D / A</span><span>⧗</span><span>BEST</span>`;
+    header.innerHTML = anchor
+      ? '<span>#</span><span>PILOT</span><span>LOCKS</span><span>K / D</span><span>DMG</span><span>BEST</span>'
+      : '<span>#</span><span>PILOT</span><span>SCORE</span><span>K / D / A</span><span>⧗</span><span>BEST</span>';
     table.appendChild(header);
     results.players.forEach((p, i) => {
       const row = document.createElement('div');
       row.className = `res-row ${p.id === myId ? 'self' : ''} ${p.id === results.winnerId ? 'winner' : ''}`;
       row.style.setProperty('--pcolor', p.color);
       const best = p.bestWeapon ? (p.bestWeapon === 'grenade' ? 'ECHO' : WEAPONS[p.bestWeapon].shortName) : '—';
-      row.innerHTML = `<span class="res-rank">${i + 1}</span><span class="res-pilot"><i style="background:${p.color}"></i><em></em></span><span class="res-score">${p.score}</span><span class="res-kda">${p.kills} / ${p.deaths} / ${p.assists}</span><span class="res-paradox">${p.paradoxes}</span><span class="res-weapon">${best}</span>`;
+      row.innerHTML = anchor
+        ? `<span class="res-rank">${i + 1}</span><span class="res-pilot"><i style="background:${p.color}"></i><em></em></span><span class="res-score">${p.locks}</span><span class="res-kda">${p.kills} / ${p.deaths}</span><span class="res-paradox">${p.damageDealt}</span><span class="res-weapon">${best}</span>`
+        : `<span class="res-rank">${i + 1}</span><span class="res-pilot"><i style="background:${p.color}"></i><em></em></span><span class="res-score">${p.score}</span><span class="res-kda">${p.kills} / ${p.deaths} / ${p.assists}</span><span class="res-paradox">${p.paradoxes}</span><span class="res-weapon">${best}</span>`;
       (row.querySelector('.res-pilot em') as HTMLElement).textContent = p.name;
       table.appendChild(row);
     });
@@ -813,16 +888,26 @@ export class HUD {
       name.style.color = selfPlayer.color;
       const grid = document.createElement('div');
       grid.className = 'result-stats';
-      const stats: [string, string | number][] = [
-        ['SCORE', selfPlayer.score],
-        ['KILLS', selfPlayer.kills],
-        ['DEATHS', selfPlayer.deaths],
-        ['ASSISTS', selfPlayer.assists],
-        ['PARADOXES', selfPlayer.paradoxes],
-        ['BEACONS', selfPlayer.beaconScores],
-        ['DAMAGE', selfPlayer.damageDealt],
-        ['BEST WEAPON', selfPlayer.bestWeapon ? (selfPlayer.bestWeapon === 'grenade' ? 'ECHO GRENADE' : WEAPONS[selfPlayer.bestWeapon].shortName) : '—'],
-      ];
+      const stats: [string, string | number][] = anchor
+        ? [
+            ['LOCKS', selfPlayer.locks],
+            ['KILLS', selfPlayer.kills],
+            ['DEATHS', selfPlayer.deaths],
+            ['ASSISTS', selfPlayer.assists],
+            ['PARADOXES', selfPlayer.paradoxes],
+            ['DAMAGE', selfPlayer.damageDealt],
+            ['BEST WEAPON', selfPlayer.bestWeapon ? (selfPlayer.bestWeapon === 'grenade' ? 'ECHO GRENADE' : WEAPONS[selfPlayer.bestWeapon].shortName) : '—'],
+          ]
+        : [
+            ['SCORE', selfPlayer.score],
+            ['KILLS', selfPlayer.kills],
+            ['DEATHS', selfPlayer.deaths],
+            ['ASSISTS', selfPlayer.assists],
+            ['PARADOXES', selfPlayer.paradoxes],
+            ['BEACONS', selfPlayer.beaconScores],
+            ['DAMAGE', selfPlayer.damageDealt],
+            ['BEST WEAPON', selfPlayer.bestWeapon ? (selfPlayer.bestWeapon === 'grenade' ? 'ECHO GRENADE' : WEAPONS[selfPlayer.bestWeapon].shortName) : '—'],
+          ];
       grid.innerHTML = stats
         .map(([k, val]) => `<div><span>${k}</span><b>${val}</b></div>`)
         .join('');
@@ -833,9 +918,8 @@ export class HUD {
     rematchBtn.classList.toggle('hidden', !isHost);
     this.q('#results-wait').textContent = isHost
       ? 'START A REMATCH OR RETURN EVERYONE TO THE LOBBY'
-      : `${isHost ? '' : 'HOST CONTROLS THE REMATCH'}${roomCode ? ` · ROOM ${roomCode}` : ''}`;
-    const lobbyBtn = this.q('#results-lobby');
-    lobbyBtn.classList.remove('hidden');
+      : `HOST CONTROLS THE REMATCH${roomCode ? ` · ROOM ${roomCode}` : ''}`;
+    this.q('#results-lobby').classList.remove('hidden');
   }
 
   hideResults(): void {
@@ -864,7 +948,6 @@ export class HUD {
     this.q('#pause-note').textContent = text;
   }
 
-  // helper for Game to get matched player stats
   findPlayer(players: HudPlayer[], id: string): HudPlayer | undefined {
     return players.find((p) => p.id === id);
   }

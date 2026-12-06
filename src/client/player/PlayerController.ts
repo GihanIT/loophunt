@@ -43,6 +43,7 @@ export class PlayerController {
   private shake = 0;
   private strafeRoll = 0;
   private padCooldown = 0;
+  private firingUntil = 0;
 
   onFootstep: (() => void) | null = null;
   onJump: (() => void) | null = null;
@@ -65,6 +66,7 @@ export class PlayerController {
     this.bobAmount = 0;
     this.landingDip = 0;
     this.stepDistance = 0;
+    this.firingUntil = 0;
   }
 
   applyLook(dx: number, dy: number, settings: SettingsStore): void {
@@ -90,12 +92,17 @@ export class PlayerController {
     this.shake = Math.min(1.5, this.shake + amount);
   }
 
+  markFiring(now = performance.now()): void {
+    this.firingUntil = Math.max(this.firingUntil, now + 120);
+  }
+
   getFlags(): number {
     let flags = 0;
     if (this.moving) flags |= MOVE_FLAG.MOVING;
     if (this.sprinting) flags |= MOVE_FLAG.SPRINT;
     if (!this.grounded) flags |= MOVE_FLAG.AIR;
     if (this.crouching) flags |= MOVE_FLAG.CROUCH;
+    if (performance.now() < this.firingUntil) flags |= MOVE_FLAG.FIRING;
     return flags;
   }
 

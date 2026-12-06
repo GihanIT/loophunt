@@ -74,6 +74,7 @@ export class Effects {
   private sizeAttr!: THREE.BufferAttribute;
   private maxParticles: number;
   private grenades = new Map<number, GrenadeFx>();
+  private eventLights: { light: THREE.PointLight; life: number; maxLife: number; intensity: number }[] = [];
   private grenadeMat: THREE.MeshStandardMaterial;
   private grenadeCoreMat: THREE.MeshBasicMaterial;
   private grenadeGeo: THREE.SphereGeometry;
@@ -395,6 +396,30 @@ export class Effects {
     });
   }
 
+  paradoxEvent(pos: THREE.Vector3, radius: number, seed: number): void {
+    const cyan = 0x37f0ff;
+    const violet = 0xb768ff;
+    this.flash(new THREE.Vector3(pos.x, pos.y + 1.2, pos.z), cyan, Math.min(3.2, radius * 0.32), 0.5, 2.1);
+    this.ring(new THREE.Vector3(pos.x, pos.y + 0.06, pos.z), cyan, 0.5, radius, 1.15);
+    this.ring(new THREE.Vector3(pos.x, pos.y + 0.4, pos.z), violet, 0.3, radius * 0.72, 1.3);
+    this.emitBurst(new THREE.Vector3(pos.x, pos.y + 0.9, pos.z), 34, violet, {
+      speed: 2.2 + (seed % 7) * 0.12,
+      size: 0.08,
+      life: 1.1,
+      gravity: -0.6,
+      drag: 0.9,
+      colors: [cyan, violet, 0xffffff],
+    });
+    const light = new THREE.PointLight(violet, 0, Math.min(14, radius * 2.2), 1.8);
+    light.position.set(pos.x, pos.y + 1.6, pos.z);
+    this.scene.add(light);
+    this.eventLights.push({ light, life: 1.6, maxLife: 1.6, intensity: 16 });
+    const light2 = new THREE.PointLight(cyan, 0, Math.min(12, radius * 1.8), 1.9);
+    light2.position.set(pos.x, pos.y + 0.6, pos.z);
+    this.scene.add(light2);
+    this.eventLights.push({ light: light2, life: 1.2, maxLife: 1.2, intensity: 9 });
+  }
+
   elimination(pos: THREE.Vector3, color: number): void {
     this.flash(pos, color, 1.1, 0.5, 1.5);
     this.ring(pos, color, 0.2, 2.8, 0.7);
@@ -508,6 +533,18 @@ export class Effects {
       if (r.life <= 0) r.mesh.visible = false;
     }
 
+    for (let i = this.eventLights.length - 1; i >= 0; i--) {
+      const ev = this.eventLights[i];
+      ev.life -= dt;
+      const k = Math.max(0, ev.life / ev.maxLife);
+      ev.light.intensity = Math.sin(Math.PI * (1 - k)) * ev.intensity;
+      if (ev.life <= 0) {
+        this.scene.remove(ev.light);
+        ev.light.dispose();
+        this.eventLights.splice(i, 1);
+      }
+    }
+
     // particles
     let write = 0;
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -555,6 +592,11 @@ export class Effects {
   }
 
   dispose(): void {
+    for (const ev of this.eventLights) {
+      this.scene.remove(ev.light);
+      ev.light.dispose();
+    }
+    this.eventLights = [];
     this.clearGrenades();
     for (const d of this.disposables) {
       try {

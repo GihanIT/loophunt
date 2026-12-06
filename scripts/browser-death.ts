@@ -107,7 +107,7 @@ async function main(): Promise<void> {
   console.log('  final hunter:', { kills: aFinal.self?.kills, score: aFinal.self?.score });
   if (bFinal.self?.health !== 100) throw new Error('respawn did not restore health');
   if (bFinal.self?.deaths !== 1) throw new Error('death not recorded');
-  if (aFinal.self?.kills !== 1 || aFinal.self?.score !== 100) throw new Error('kill credit/score incorrect');
+  if (aFinal.self?.kills !== 1 || aFinal.self?.score !== 0) throw new Error('kill credit/objective scoring incorrect');
 
   const errs = A.errors.length + B.errors.length;
   console.log('Console errors:', errs);

@@ -62,6 +62,13 @@ async function main(): Promise<void> {
   await B.page.click('#join-confirm');
   await B.page.waitForSelector('#screen-lobby:not(.hidden)');
   await A.page.waitForFunction(() => document.querySelector('#lobby-count')?.textContent === '2/10', undefined, { timeout: 20_000 });
+  await A.page.click('#lobby-modes [data-mode="classic"]');
+  await A.page.waitForFunction(() => document.querySelector('#lobby-mode-label')?.textContent === 'CLASSIC DEATHMATCH');
+  await A.page.click('#lobby-modes [data-mode="anchor"]');
+  await A.page.waitForFunction(() => document.querySelector('#lobby-mode-label')?.textContent === 'ANCHOR SYNC');
+  if (!(await B.page.locator('#lobby-modes [data-mode="anchor"]').isDisabled())) {
+    throw new Error('non-host lobby mode controls should be locked');
+  }
   await B.page.click('#lobby-ready');
   await A.page.waitForFunction(() => {
     const b = document.querySelector('#lobby-start') as HTMLButtonElement | null;
@@ -78,6 +85,36 @@ async function main(): Promise<void> {
 
   let s = await state(A.page);
   console.log('  start weapon', s.weapon, 'server ammo', s.self?.ammoInMag, 'fps', s.fps);
+  if (s.matchMode !== 'anchor') throw new Error('default match mode is not Anchor Sync');
+  if (await A.page.locator('#anchor-panel').evaluate((el) => el.classList.contains('hidden'))) {
+    throw new Error('anchor HUD panel is hidden');
+  }
+  const audit = await A.page.evaluate(() => (window as any).__LOOPHUNT__.getVisualAudit());
+  const selfGhost = audit.ghosts.find((g: any) => g.self);
+  const enemyGhost = audit.ghosts.find((g: any) => !g.self);
+  console.log('  visual audit:', {
+    ghosts: audit.ghosts.length,
+    avatars: audit.avatars.length,
+    selfLabel: selfGhost?.ownerLabel,
+    enemyLabel: enemyGhost?.ownerLabel,
+    ghostMaterial: enemyGhost?.material,
+    avatarMaterial: audit.avatars[0]?.material,
+  });
+  if (!selfGhost || !selfGhost.ownerLabel) throw new Error('own echo lacks owner-only marker');
+  if (!enemyGhost) throw new Error('no enemy echo available for visual audit');
+  if (enemyGhost.ownerLabel) throw new Error('enemy echo exposes an owner label');
+  if (enemyGhost.trail || enemyGhost.ring) throw new Error('enemy echo exposes a trail or ring');
+  if (audit.avatars.some((a: any) => a.ownerLabel)) throw new Error('live avatar exposes a nameplate');
+  if (enemyGhost.material !== 'MeshStandardMaterial' || audit.avatars[0]?.material !== 'MeshStandardMaterial') {
+    throw new Error('live and echo bodies do not share the standard pilot material language');
+  }
+  await A.page.keyboard.down('Tab');
+  await sleep(450);
+  const sbHeader = (await A.page.locator('#scoreboard-head').innerText()).toUpperCase();
+  await A.page.keyboard.up('Tab');
+  if (!sbHeader.includes('LOCKS') || sbHeader.includes('SCORE') || sbHeader.includes('KILLS')) {
+    throw new Error(`anchor scoreboard exposes combat points: ${JSON.stringify(sbHeader)}`);
+  }
 
   // Point at the enemy ghost for screenshots (hits are optional here).
   const ghosts = await A.page.evaluate(() => (window as any).__LOOPHUNT__.getGhosts());

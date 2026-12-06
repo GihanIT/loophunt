@@ -1,7 +1,7 @@
 import { PLAYER_COLORS } from '@shared/constants';
 import { WEAPONS, WEAPON_LIST, type WeaponId } from '@shared/config/weapons';
 import { MAP_LIST } from '@shared/maps';
-import type { LobbyPlayer, MapId, RoomMessage } from '@shared/types';
+import type { GameMode, LobbyPlayer, MapId, RoomMessage } from '@shared/types';
 import type { GameSettings, SettingsStore } from '../core/Settings';
 
 export interface MenuCallbacks {
@@ -12,6 +12,7 @@ export interface MenuCallbacks {
   onReady: (ready: boolean) => void;
   onStartMatch: () => void;
   onSetMap: (mapId: MapId) => void;
+  onSetMode: (mode: GameMode) => void;
   onProfileChange: () => void;
   onSettingsChange: () => void;
   onUiSound: (kind: 'hover' | 'click') => void;
@@ -121,10 +122,12 @@ const TEMPLATE = `
       <div class="lobby-left">
         <div class="section-label"><span></span>PILOT ROSTER</div>
         <div id="lobby-players" class="player-grid"></div>
-        <div class="lobby-note">ALL NON-HOST PILOTS MUST READY UP. THE HOST LAUNCHES THE MATCH.</div>
+        <div class="lobby-note">ALL NON-HOST PILOTS MUST READY UP. THE HOST SELECTS MODE AND LAUNCHES THE MATCH.</div>
       </div>
       <aside class="lobby-right">
-        <div class="section-label"><span></span>ARENA SELECT</div>
+        <div class="section-label"><span></span>GAME MODE</div>
+        <div id="lobby-modes" class="mode-select"></div>
+        <div class="section-label mode-arena-label"><span></span>ARENA SELECT</div>
         <div id="lobby-maps" class="map-select"></div>
         <div class="lobby-actions">
           <button id="lobby-ready" class="btn btn-primary">READY UP</button>
@@ -132,9 +135,9 @@ const TEMPLATE = `
           <div id="lobby-wait" class="lobby-wait"></div>
         </div>
         <div class="lobby-rules">
-          <div><span>MODE</span><b>FREE-FOR-ALL</b></div>
-          <div><span>DURATION</span><b>5:00</b></div>
-          <div><span>INITIAL SYNC</span><b>10s RECORD</b></div>
+          <div><span>MODE</span><b id="lobby-mode-label">ANCHOR SYNC</b></div>
+          <div><span>WIN CONDITION</span><b id="lobby-win-label">FIRST TO 3 LOCKS</b></div>
+          <div><span>DURATION</span><b>5:00 + SUDDEN DEATH</b></div>
         </div>
       </aside>
     </div>
@@ -160,9 +163,9 @@ const TEMPLATE = `
           <div id="color-swatches" class="color-swatches"></div>
           <div class="identity-preview">
             <div class="preview-avatar" id="preview-avatar"><span></span></div>
-            <div><b id="preview-name">PILOT</b><small>HOLOGRAPHIC SIGNATURE</small></div>
+            <div><b id="preview-name">PILOT</b><small>PHASED PILOT SIGNATURE</small></div>
           </div>
-          <p class="panel-copy">Your echo adopts this colour in the arena. Weapons 1–4 remain available in-match; this choice sets your deployment weapon.</p>
+          <p class="panel-copy">Your live body and its echo share this exact colour and model. Weapons 1–4 remain available in-match; this choice sets your deployment weapon.</p>
         </div>
         <div class="loadout-weapons">
           <div class="section-label"><span></span>WEAPON CHASSIS</div>
@@ -201,18 +204,18 @@ const TEMPLATE = `
       <div class="howto-body">
         <article class="howto-card accent-cyan">
           <div class="howto-num">01</div>
-          <h3>YOU CANNOT SHOOT PEOPLE</h3>
-          <p>Live pilots are phase-shifted and untouchable. Every weapon, grenade and ability only damages <b>temporal echoes</b> — the holographic replays of a pilot's last 10 seconds of movement. Damage an echo, damage its owner.</p>
+          <h3>SHOOT THE PAST, NOT THE PILOT</h3>
+          <p>Live pilots are phase-shifted and untouchable. Every weapon and grenade only damages <b>temporal echoes</b> — replay bodies made from a pilot's last 10 seconds. Damage an echo, damage its owner. A shot that intersects a real pilot with no echo hit inflicts <b>12 Phase Backlash</b> on the shooter. Real pilots are never damaged, and bullets pass through them.</p>
         </article>
         <article class="howto-card accent-magenta">
           <div class="howto-num">02</div>
           <h3>YOUR PAST FIGHTS FOR YOU</h3>
-          <p>Every pilot records continuously. At match start your echo materialises after 10 seconds of recording. Press <kbd>E</kbd> to overwrite your active loop with your most recent 10 seconds. Your old echo keeps looping until the new one is committed.</p>
+          <p>Every pilot records continuously. At match start your echo enters the arena after a 10-second recording. Press <kbd>E</kbd> to overwrite your active loop with your most recent 10 seconds. Your old echo keeps looping until the new one is committed.</p>
         </article>
         <article class="howto-card accent-violet">
           <div class="howto-num">03</div>
-          <h3>MAKE YOURSELF HARD TO READ</h3>
-          <p>Straight lines are easy to pre-fire. Tight circles, fake-outs, jumps and catwalk drops create ambiguous looping targets. Use <kbd>E</kbd> mid-fight to rewrite your pattern, and watch enemies waste shots on the echo you already abandoned.</p>
+          <h3>PERFECT DECEPTION</h3>
+          <p>Live pilots and echoes share the same body, colour, materials and movement language. There are no enemy health bars, nameplates, trails or echo-only glows. The loop is the tell: watch for a body repeating the same 10 seconds. Shoot the wrong one and the phase field bites <b>you</b>.</p>
         </article>
         <article class="howto-card accent-amber">
           <div class="howto-num">04</div>
@@ -221,13 +224,13 @@ const TEMPLATE = `
         </article>
         <article class="howto-card accent-cyan">
           <div class="howto-num">05</div>
-          <h3>PARADOX COLLISION</h3>
-          <p>If two enemy echoes occupy the same space at the same moment, reality snaps: both owners take damage and both earn paradox points. Cross enemy routes intentionally — or plan your loop to avoid busy lanes.</p>
+          <h3>PARADOX EVENTS</h3>
+          <p>When multiple pilots and echoes crowd the same slice of space, the arena distorts: lights shift, the grid ripples, and a low paradox tone rolls through the map. These events are environmental warnings, not points. They never reveal which body is real or change how an echo repeats.</p>
         </article>
         <article class="howto-card accent-magenta">
           <div class="howto-num">06</div>
-          <h3>SYNCHRONISE BEACONS</h3>
-          <p>Rotating beacons score when your <b>echo</b> passes through them — once per loop cycle. Route your recording through a beacon, then keep the loop alive. Two beacons are active at all times.</p>
+          <h3>ANCHOR SYNC</h3>
+          <p>One Anchor is active at a time. Stand inside it with both your <b>live body and your active echo</b> for 2.5 seconds to lock it. Opponents in the zone pause your sync; losing your body or echo resets it. Lock 3 Anchors to win. If time expires with a tie, sudden death decides it.</p>
         </article>
         <article class="howto-card accent-violet">
           <div class="howto-num">07</div>
@@ -379,6 +382,11 @@ export class MenuUI {
       this.callbacks.onReady(!(me?.ready ?? false));
     });
     this.q('#lobby-start').addEventListener('click', () => this.callbacks.onStartMatch());
+    this.q('#lobby-modes').addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-mode]');
+      if (!btn || btn.classList.contains('locked') || !this.room || this.room.hostId !== this.myId) return;
+      this.callbacks.onSetMode(btn.dataset.mode === 'classic' ? 'classic' : 'anchor');
+    });
 
     this.q('#join-cancel').addEventListener('click', () => this.closeJoinModal());
     this.q('#join-confirm').addEventListener('click', () => this.submitJoin());
@@ -506,6 +514,25 @@ export class MenuUI {
       readyBtn.textContent = me?.ready ? 'CANCEL READY' : 'READY UP';
       wait.textContent = me?.ready ? 'READY — WAITING FOR HOST' : 'READY UP TO SIGNAL THE HOST';
     }
+
+    const modeWrap = this.q('#lobby-modes');
+    modeWrap.innerHTML = '';
+    const modes: { id: GameMode; name: string; desc: string }[] = [
+      { id: 'anchor', name: 'ANCHOR SYNC', desc: 'BODY + ECHO LOCK · FIRST TO 3' },
+      { id: 'classic', name: 'CLASSIC', desc: 'SCORE DEATHMATCH · 5 MIN' },
+    ];
+    for (const m of modes) {
+      const btn = document.createElement('button');
+      btn.className = `mode-pick ${room.mode === m.id ? 'selected' : ''} ${host ? '' : 'locked'}`;
+      btn.dataset.mode = m.id;
+      btn.innerHTML = `<b></b><small></small><span class="mode-check">✓</span>`;
+      (btn.querySelector('b') as HTMLElement).textContent = m.name;
+      (btn.querySelector('small') as HTMLElement).textContent = m.desc;
+      if (!host) btn.disabled = true;
+      modeWrap.appendChild(btn);
+    }
+    this.q('#lobby-mode-label').textContent = room.mode === 'anchor' ? 'ANCHOR SYNC' : 'CLASSIC DEATHMATCH';
+    this.q('#lobby-win-label').textContent = room.mode === 'anchor' ? 'FIRST TO 3 LOCKS' : 'HIGHEST SCORE';
 
     const mapWrap = this.q('#lobby-maps');
     mapWrap.innerHTML = '';
@@ -743,7 +770,7 @@ export class MenuUI {
           <p>${map.description}</p>
           <div class="showcase-tags">
             <span>${map.jumpPads.length ? 'JUMP PADS' : 'MULTI-LEVEL'}</span>
-            <span>${map.beaconSlots.length} BEACON SLOTS</span>
+            <span>${map.beaconSlots.length} ANCHOR NODES</span>
             <span>${map.id === 'cryo-vault' ? 'CLOSE QUARTERS' : map.id === 'orbital-rift' ? 'LONG SIGHTLINES' : 'MIXED RANGE'}</span>
           </div>
         </div>`;
