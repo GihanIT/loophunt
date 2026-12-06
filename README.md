@@ -46,6 +46,8 @@ npm start
 
 Open **http://localhost:3001**. The Node server serves the built `dist/` client, the WebSocket endpoint, `/health`, and `/api/info`.
 
+For a VPS deployment with nginx, Certbot and PM2 (targeting `aunty.skullivy.xyz`), see **[DEPLOY.md](./DEPLOY.md)**.
+
 ### Play with friends on your LAN
 
 `npm run dev` already starts Vite with `--host`; the server also listens on all interfaces. The server prints LAN URLs at startup. Share the client URL (dev: port 5173, production: port 3001), create a room, and send the invite link or five-character room code. For internet play, put the Node server behind a reverse proxy with TLS and WebSocket upgrade support.
