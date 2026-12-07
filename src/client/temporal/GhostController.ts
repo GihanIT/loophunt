@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { STATUS, clamp, lerpAngle } from '@shared/constants';
+import type { WeaponId } from '@shared/config/weapons';
 import { loopPoseAt } from '@shared/temporal/loopMath';
 import type { LoopData } from '@shared/types';
 import type { QualityProfile } from '../core/Renderer';
@@ -17,12 +18,14 @@ export interface GhostRosterEntry {
   id: string;
   name: string;
   color: string;
+  loadout?: WeaponId;
 }
 
 interface GhostEntry {
   id: string;
   name: string;
   color: string;
+  loadout?: WeaponId;
   group: THREE.Group;
   model: PilotModel;
   loop: LoopData | null;
@@ -67,6 +70,10 @@ export class GhostController {
         entry.name = next.name;
         entry.model.setColor(next.color);
         this.refreshOwnerLabel(entry);
+      }
+      if (next.loadout !== entry.loadout) {
+        entry.loadout = next.loadout;
+        entry.model.setWeapon(next.loadout ?? null);
       }
     }
   }
@@ -116,7 +123,8 @@ export class GhostController {
     const name = roster?.name ?? 'PILOT';
     const color = roster?.color ?? '#37f0ff';
     const group = new THREE.Group();
-    const model = new PilotModel(this.geo, color);
+    const model = new PilotModel(this.geo, color, this.profile.cheapMaterials);
+    model.setWeapon(roster?.loadout ?? null);
     group.add(model.group);
     group.visible = false;
     this.scene.add(group);
@@ -124,6 +132,7 @@ export class GhostController {
       id: view.id,
       name,
       color,
+      loadout: roster?.loadout,
       group,
       model,
       loop: null,
@@ -172,6 +181,10 @@ export class GhostController {
         entry.model.setColor(roster.color);
         this.refreshOwnerLabel(entry);
       }
+      if (roster && roster.loadout !== entry.loadout) {
+        entry.loadout = roster.loadout;
+        entry.model.setWeapon(roster.loadout ?? null);
+      }
 
       const loop = view.loopId > 0 ? loops.get(view.loopId) : undefined;
       const isActive = view.status === STATUS.ACTIVE && !!loop;
@@ -212,14 +225,14 @@ export class GhostController {
       // Deterministic animation from the recorded speed/flags; no random phase.
       const phase = (pose.elapsed / 1000) * (2.2 + Math.min(pose.speed, 10) * 1.7);
       entry.model.animate(dt, pose.speed, pose.flags, phase);
+      const distance = cameraPos.distanceTo(entry.group.position);
+      entry.model.setLod(distance > 52 ? 2 : distance > 24 ? 1 : 0);
       entry.flash = Math.max(0, entry.flash - dt * 4.5);
       entry.model.trimMat.emissiveIntensity = entry.flash > 0 ? 1.05 + entry.flash * 2.4 : 1.05;
 
       const scanning = serverNow < entry.revealUntil;
       const depthTest = !scanning;
-      entry.model.suitMat.depthTest = depthTest;
-      entry.model.headMat.depthTest = depthTest;
-      entry.model.trimMat.depthTest = depthTest;
+      entry.model.setDepthTest(depthTest);
       if (entry.ownerLabelMat) entry.ownerLabelMat.depthTest = depthTest;
 
       if (entry.ownerLabel) {

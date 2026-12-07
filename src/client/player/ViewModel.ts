@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WEAPONS, type WeaponId } from '@shared/config/weapons';
 import { clamp } from '@shared/constants';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { makeGlowTexture } from '../world/Materials';
 
 interface WeaponModel {
@@ -13,6 +14,12 @@ interface WeaponModel {
   chargeGlow: THREE.Sprite;
   mag?: THREE.Object3D;
   pump?: THREE.Object3D;
+  bolt?: THREE.Object3D;
+  slide?: THREE.Object3D;
+  cell?: THREE.Object3D;
+  boltBase?: THREE.Vector3;
+  slideBase?: THREE.Vector3;
+  cellBase?: THREE.Vector3;
   basePos: THREE.Vector3;
   flashTint: THREE.Color;
 }
@@ -51,6 +58,7 @@ export class ViewModel {
   private reloadTimer = 0;
   private reloadDuration = 0;
   private chargePulse = 0;
+  private actionKick = 0;
   private glowTex = makeGlowTexture(64);
   private disposables: { dispose: () => void }[] = [];
 
@@ -78,6 +86,33 @@ export class ViewModel {
   private track<T extends { dispose: () => void }>(o: T): T {
     this.disposables.push(o);
     return o;
+  }
+
+  /**
+   * Merge static gun/arm parts by material while preserving animated parts
+   * (magazine, pump, bolt, slide, cell, emissive charge pieces). This cuts the
+   * viewmodel from ~25 draw calls to a handful without changing its silhouette.
+   */
+  private mergeStaticWeaponParts(group: THREE.Group, dynamic: Set<THREE.Object3D>): void {
+    const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    for (const child of [...group.children]) {
+      if (!(child instanceof THREE.Mesh) || dynamic.has(child)) continue;
+      if (Array.isArray(child.material)) continue;
+      child.updateMatrix();
+      const geometry = child.geometry.clone();
+      geometry.applyMatrix4(child.matrix);
+      const list = byMaterial.get(child.material);
+      if (list) list.push(geometry);
+      else byMaterial.set(child.material, [geometry]);
+      group.remove(child);
+    }
+    for (const [material, geometries] of byMaterial) {
+      const merged = mergeGeometries(geometries, false);
+      for (const geometry of geometries) geometry.dispose();
+      if (!merged) continue;
+      this.track(merged);
+      group.add(new THREE.Mesh(merged, material));
+    }
   }
 
   private mats(): {
@@ -153,10 +188,14 @@ export class ViewModel {
   }
 
   private arms(g: THREE.Group, mats: ReturnType<ViewModel['mats']>): void {
-    // Gloved hands only — forearm cylinders read as blocks at this camera distance.
+    // Sleeved forearms leading to gloved hands; low-poly but readable at FPS distance.
+    this.cyl(g, mats.cloth, 0.055, 0.075, 0.42, 0.13, -0.23, 0.08, 1.28, 8);
+    this.cyl(g, mats.cloth, 0.05, 0.07, 0.38, -0.14, -0.22, -0.08, 1.2, 8);
+    this.box(g, mats.dark, 0.11, 0.06, 0.12, 0.13, -0.05, 0.09, 0.2, 0.1, 0.1);
     this.box(g, mats.cloth, 0.085, 0.09, 0.14, 0.015, -0.105, 0.145, 0.25, 0.1, 0.0);
     this.box(g, mats.dark, 0.07, 0.07, 0.055, 0.02, -0.085, 0.075);
     this.box(g, mats.cloth, 0.08, 0.075, 0.12, -0.015, -0.1, -0.18, 0.2, -0.15, 0.05);
+    this.box(g, mats.dark, 0.06, 0.05, 0.09, -0.13, -0.02, -0.16, 0.15, -0.1, -0.1);
   }
 
   private makeMuzzle(parent: THREE.Object3D, id: WeaponId, x: number, y: number, z: number): {
@@ -235,6 +274,9 @@ export class ViewModel {
     const chargeParts: THREE.Mesh[] = [];
     let mag: THREE.Object3D | undefined;
     let pump: THREE.Object3D | undefined;
+    let bolt: THREE.Object3D | undefined;
+    let slide: THREE.Object3D | undefined;
+    let cell: THREE.Object3D | undefined;
 
     if (id === 'pulse') {
       this.box(g, mats.steel, 0.095, 0.115, 0.36, 0, 0.015, -0.14);
@@ -251,9 +293,13 @@ export class ViewModel {
       this.box(g, mats.steel, 0.07, 0.075, 0.14, 0, 0.01, 0.12);
       this.box(g, mats.dark, 0.09, 0.05, 0.1, 0, 0.055, 0.14);
       this.box(g, mats.white, 0.03, 0.012, 0.2, 0, 0.085, -0.22);
+      bolt = this.box(g, mats.steel, 0.035, 0.03, 0.09, 0.055, 0.085, -0.06);
+      this.box(g, mats.dark, 0.02, 0.05, 0.03, 0.06, 0.105, -0.02);
+      this.box(g, mats.steel, 0.035, 0.025, 0.16, 0, -0.045, -0.34);
       for (let i = 0; i < 3; i++) {
         this.box(g, accent, 0.004, 0.05, 0.012, 0.052, -0.02 + i * 0.02, -0.3);
         chargeParts.push(this.box(g, accent, 0.004, 0.05, 0.012, -0.052, -0.02 + i * 0.02, -0.3));
+        this.box(g, mats.dark, 0.01, 0.035, 0.02, 0.06, -0.01 + i * 0.02, -0.18 - i * 0.05);
       }
       this.arms(g, mats);
     } else if (id === 'reaper') {
@@ -273,6 +319,8 @@ export class ViewModel {
       this.box(g, mats.grip, 0.055, 0.11, 0.06, 0, -0.1, 0.1, -0.2, 0, 0);
       this.box(g, mats.steel, 0.06, 0.06, 0.12, 0, 0.0, 0.11);
       this.box(g, mats.white, 0.02, 0.012, 0.16, 0, 0.14, -0.14);
+      slide = this.box(g, mats.steel, 0.052, 0.025, 0.2, 0.052, 0.09, -0.12);
+      bolt = this.box(g, mats.dark, 0.02, 0.04, 0.035, 0.075, 0.07, -0.04);
       this.arms(g, mats);
     } else if (id === 'shotgun') {
       this.box(g, mats.steel, 0.15, 0.14, 0.34, 0, 0.01, -0.13);
@@ -290,6 +338,8 @@ export class ViewModel {
       this.box(g, mats.grip, 0.06, 0.13, 0.075, 0, -0.11, 0.13, -0.28, 0, 0);
       this.box(g, mats.steel, 0.095, 0.075, 0.16, 0, 0.02, 0.15);
       this.box(g, mats.dark, 0.075, 0.055, 0.08, 0, 0.04, 0.22);
+      this.box(g, mats.steel, 0.055, 0.03, 0.08, 0, -0.075, -0.12);
+      this.box(g, mats.orange, 0.035, 0.025, 0.04, 0.05, 0.04, 0.02);
       for (let i = 0; i < 4; i++) {
         chargeParts.push(this.box(g, accent, 0.004, 0.05, 0.03, 0.078, 0.02, -0.08 - i * 0.05));
       }
@@ -327,8 +377,17 @@ export class ViewModel {
       this.box(g, mats.steel, 0.075, 0.08, 0.2, 0, 0.02, 0.18);
       this.box(g, mats.dark, 0.085, 0.05, 0.12, 0, 0.07, 0.15);
       this.box(g, mats.white, 0.02, 0.02, 0.3, 0.05, 0.045, -0.4);
+      cell = this.box(g, mats.orange, 0.08, 0.09, 0.14, 0, -0.095, 0.02, 0.12, 0, 0);
+      this.box(g, mats.dark, 0.055, 0.04, 0.18, 0.055, 0.055, -0.2);
+      this.box(g, mats.steel, 0.03, 0.03, 0.24, -0.06, 0.05, -0.24);
       this.arms(g, mats);
     }
+
+    const dynamic = new Set<THREE.Object3D>(chargeParts);
+    for (const part of [mag, pump, bolt, slide, cell]) {
+      if (part) dynamic.add(part);
+    }
+    this.mergeStaticWeaponParts(g, dynamic);
 
     const { muzzle, flash, flashCone, chargeGlow } = this.makeMuzzle(
       g,
@@ -348,6 +407,12 @@ export class ViewModel {
       chargeGlow,
       mag,
       pump,
+      bolt,
+      slide,
+      cell,
+      boltBase: bolt?.position.clone(),
+      slideBase: slide?.position.clone(),
+      cellBase: cell?.position.clone(),
       basePos: new THREE.Vector3(0.35, -0.315, -0.83),
       flashTint: new THREE.Color(cfg.glow),
     };
@@ -382,6 +447,7 @@ export class ViewModel {
   triggerFire(): void {
     if (!this.current) return;
     this.recoilVel += 2.4;
+    this.actionKick = 1;
     this.muzzleTimer = 0.055;
     const m = this.current;
     m.flash.visible = true;
@@ -435,6 +501,10 @@ export class ViewModel {
     if (this.reloadTimer > 0) {
       this.reloadTimer = Math.max(0, this.reloadTimer - dt * 1000);
     }
+    this.actionKick = Math.max(0, this.actionKick - dt * 13);
+    if (m.bolt && m.boltBase) m.bolt.position.z = m.boltBase.z - this.actionKick * 0.055;
+    if (m.slide && m.slideBase) m.slide.position.x = m.slideBase.x + this.actionKick * 0.035;
+
     // muzzle flash decay
     if (this.muzzleTimer > 0) {
       this.muzzleTimer = Math.max(0, this.muzzleTimer - dt);
@@ -480,8 +550,11 @@ export class ViewModel {
       reloadRoll = s * -0.35;
       if (m.mag) m.mag.position.z = 0.02 + s * 0.16;
       if (m.pump) m.pump.position.z = -0.34 + Math.sin(p * Math.PI * 2) * 0.05;
-    } else if (m.mag) {
-      m.mag.position.z = 0.02;
+      if (m.cell && m.cellBase) m.cell.position.z = m.cellBase.z + s * 0.16;
+    } else {
+      if (m.mag) m.mag.position.z = 0.02;
+      if (m.pump) m.pump.position.z = -0.34;
+      if (m.cell && m.cellBase) m.cell.position.z = m.cellBase.z;
     }
 
     // switch pose

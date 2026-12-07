@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import { BEACONS } from '@shared/constants';
-import type { BlockStyle, MapDefinition, JumpPad } from '@shared/maps/types';
+import { getMapGameplay } from '@shared/maps';
+import type { BlockStyle, MapDefinition, JumpPad, MapRoom } from '@shared/maps/types';
 import type { BeaconState } from '@shared/types';
 import type { QualityProfile } from '../core/Renderer';
+import { PortalGraph } from '@shared/render/portalGraph';
+import type { MapGameplayData } from '@shared/maps/schema';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary, makeGlowTexture, makeTextSprite } from './Materials';
 
 interface BeaconVisual {
@@ -38,7 +42,7 @@ interface ParticleField {
 export class MapBuilder {
   readonly root = new THREE.Group();
   map: MapDefinition;
-  private materials = new MaterialLibrary();
+  private materials: MaterialLibrary;
   private profile: QualityProfile;
   private glow = makeGlowTexture(128);
   private disposables: { dispose: () => void }[] = [];
@@ -50,11 +54,93 @@ export class MapBuilder {
   private coreGlow: THREE.Sprite | null = null;
   private planet: THREE.Mesh | null = null;
   private starfield: THREE.Points | null = null;
+  private gameplay: MapGameplayData;
+  private roomGroups = new Map<string, THREE.Group>();
+  private portalGraph: PortalGraph | null = null;
+  private lastRoomId: string | null = null;
 
   constructor(map: MapDefinition, profile: QualityProfile) {
     this.map = map;
     this.profile = profile;
+    this.gameplay = getMapGameplay(map.id);
+    if (this.gameplay.rooms.length > 1 && this.gameplay.portals.length > 0) {
+      this.portalGraph = new PortalGraph(this.gameplay.rooms, this.gameplay.portals);
+    }
+    this.materials = new MaterialLibrary(profile.cheapMaterials);
     this.build();
+  }
+
+  // ------------------------------------------------------------- room grouping
+
+  private getRoomGroup(roomId: string): THREE.Group {
+    // Low uses global batching: fewer draw calls matter more than room culling
+    // when the legacy/low map triangle count is small.
+    const key = this.profile.roomCulling ? roomId : 'global';
+    let group = this.roomGroups.get(key);
+    if (!group) {
+      group = new THREE.Group();
+      group.name = `room:${key}`;
+      this.roomGroups.set(key, group);
+      this.root.add(group);
+    }
+    return group;
+  }
+
+  private roomAt(x: number, y: number, z: number): MapRoom | null {
+    let best: MapRoom | null = null;
+    let bestVolume = Number.POSITIVE_INFINITY;
+    for (const room of this.gameplay.rooms) {
+      if (
+        x >= room.minX &&
+        x <= room.maxX &&
+        z >= room.minZ &&
+        z <= room.maxZ &&
+        y >= room.minY &&
+        y <= room.maxY
+      ) {
+        const volume = (room.maxX - room.minX) * (room.maxY - room.minY) * (room.maxZ - room.minZ);
+        if (volume < bestVolume) {
+          best = room;
+          bestVolume = volume;
+        }
+      }
+    }
+    return best;
+  }
+
+  private roomForBlock(block: MapDefinition['blocks'][number]): string {
+    if (block.room && this.gameplay.rooms.some((room) => room.id === block.room)) {
+      return block.room;
+    }
+    const room = this.roomAt(block.x, block.y, block.z);
+    return room?.id ?? 'global';
+  }
+
+  /** Add a prop to the room containing (x,z); falls back to the outdoor group. */
+  private addToRoom(object: THREE.Object3D, x: number, y: number, z: number): void {
+    const room = this.roomAt(x, y, z);
+    this.getRoomGroup(room?.id ?? 'global').add(object);
+  }
+
+  private updateRoomVisibility(cameraPos: THREE.Vector3): void {
+    if (!this.profile.roomCulling || !this.portalGraph || this.gameplay.rooms.length <= 1) return;
+    const current = this.roomAt(cameraPos.x, cameraPos.y, cameraPos.z);
+    if (!current) {
+      if (this.lastRoomId !== null) {
+        for (const group of this.roomGroups.values()) group.visible = true;
+        this.lastRoomId = null;
+      }
+      return;
+    }
+    if (this.lastRoomId === current.id) return;
+    this.lastRoomId = current.id;
+    const visible = new Set<string>(this.portalGraph.visibleRooms(current.id, 3));
+    for (const room of this.gameplay.rooms) {
+      if (room.alwaysVisible) visible.add(room.id);
+    }
+    for (const [id, group] of this.roomGroups) {
+      group.visible = id === 'global' || visible.has(id);
+    }
   }
 
   private track<T extends { dispose: () => void }>(obj: T): T {
@@ -69,9 +155,41 @@ export class MapBuilder {
     this.buildBeacons();
     this.buildJumpPads();
     this.buildParticles();
-    if (this.map.id === 'neon-foundry') this.buildFoundryDecor();
+    if (this.map.id === 'neon-foundry') this.buildFoundryZeroDecor();
     if (this.map.id === 'orbital-rift') this.buildOrbitalDecor();
     if (this.map.id === 'cryo-vault') this.buildCryoDecor();
+    this.mergeStaticRoomGeometry();
+  }
+
+  /**
+   * Merge static room props by material after all builders run. Instanced map
+   * blocks and explicitly animated props stay untouched.
+   */
+  private mergeStaticRoomGeometry(): void {
+    for (const group of this.roomGroups.values()) {
+      const byMaterial = new Map<THREE.Material, THREE.BufferGeometry[]>();
+      for (const child of [...group.children]) {
+        if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh) continue;
+        if (child.userData.noMerge || Array.isArray(child.material)) continue;
+        child.updateMatrix();
+        const geometry = child.geometry.clone();
+        geometry.applyMatrix4(child.matrix);
+        const list = byMaterial.get(child.material);
+        if (list) list.push(geometry);
+        else byMaterial.set(child.material, [geometry]);
+        group.remove(child);
+      }
+      for (const [material, geometries] of byMaterial) {
+        const merged = mergeGeometries(geometries, false);
+        for (const geometry of geometries) geometry.dispose();
+        if (!merged) continue;
+        this.track(merged);
+        const mesh = new THREE.Mesh(merged, material);
+        mesh.castShadow = this.profile.shadows;
+        mesh.receiveShadow = this.profile.shadows;
+        group.add(mesh);
+      }
+    }
   }
 
   // ---------------------------------------------------------------- geometry
@@ -79,17 +197,21 @@ export class MapBuilder {
   private buildBlocks(): void {
     const grouped = new Map<string, typeof this.map.blocks>();
     for (const b of this.map.blocks) {
-      const key = `${b.style}|${b.solid ? 's' : 'd'}`;
+      const roomId = this.profile.roomCulling ? this.roomForBlock(b) : 'global';
+      const key = `${roomId}|${b.style}|${b.solid ? 's' : 'd'}`;
       const arr = grouped.get(key) ?? [];
       arr.push(b);
       grouped.set(key, arr);
     }
     const box = this.track(new THREE.BoxGeometry(1, 1, 1));
     const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
     for (const [key, list] of grouped) {
-      const [style, solidFlag] = key.split('|') as [BlockStyle, string];
+      const [roomId, style, solidFlag] = key.split('|') as [string, BlockStyle, string];
       const material = this.materials.get(style);
       const mesh = new THREE.InstancedMesh(box, material, list.length);
+      const emissive = this.materials.isEmissive(style);
+      const transparent = style === 'glass' || style === 'glassDark' || style === 'energy';
       for (let i = 0; i < list.length; i++) {
         const b = list[i];
         dummy.position.set(b.x, b.y, b.z);
@@ -97,14 +219,21 @@ export class MapBuilder {
         dummy.scale.set(b.w, b.h, b.d);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
+        if (!emissive && !transparent) {
+          // Deterministic per-block tonal variation adds surface richness without textures.
+          const n = Math.sin(b.x * 12.9898 + b.y * 78.233 + b.z * 37.719) * 43758.5453;
+          const variation = 0.84 + (n - Math.floor(n)) * 0.28;
+          tint.setScalar(variation);
+          mesh.setColorAt(i, tint);
+        }
       }
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
-      const emissive = this.materials.isEmissive(style);
-      mesh.castShadow = this.profile.shadows && solidFlag === 's' && !emissive && style !== 'glass';
-      mesh.receiveShadow = this.profile.shadows && !emissive && style !== 'glass';
+      mesh.castShadow = this.profile.shadows && solidFlag === 's' && !emissive && !transparent;
+      mesh.receiveShadow = this.profile.shadows && !emissive && !transparent;
       mesh.name = `blocks-${key}`;
-      this.root.add(mesh);
+      this.getRoomGroup(roomId).add(mesh);
     }
   }
 
@@ -114,9 +243,11 @@ export class MapBuilder {
     this.root.add(hemi);
     const ambient = new THREE.AmbientLight(theme.ambientColor, 0.32);
     this.root.add(ambient);
-    const fill = new THREE.DirectionalLight(theme.accent, 0.35);
-    fill.position.set(-40, 22, -30);
-    this.root.add(fill);
+    if (!this.profile.cheapMaterials) {
+      const fill = new THREE.DirectionalLight(theme.accent, 0.35);
+      fill.position.set(-40, 22, -30);
+      this.root.add(fill);
+    }
 
     const sun = new THREE.DirectionalLight(theme.sunColor, theme.sunIntensity);
     sun.position.set(34, 58, 26);
@@ -137,14 +268,17 @@ export class MapBuilder {
     this.root.add(sun);
     this.root.add(sun.target);
 
-    // Focus lights around the map's centrepiece.
-    const accent = new THREE.PointLight(theme.accent, 42, 28, 1.7);
-    accent.position.set(0, this.map.id === 'cryo-vault' ? 7 : 6, 0);
-    this.root.add(accent);
-    if (this.map.id !== 'cryo-vault') {
-      const accent2 = new THREE.PointLight(theme.accent2, 24, 22, 1.7);
-      accent2.position.set(this.map.id === 'neon-foundry' ? -18 : 18, 5, this.map.id === 'neon-foundry' ? 10 : -10);
-      this.root.add(accent2);
+    // Focus lights around the map's centrepiece. Low relies on emissive bars
+    // and ambient/hemisphere light to keep the per-fragment light count low.
+    if (!this.profile.cheapMaterials) {
+      const accent = new THREE.PointLight(theme.accent, 42, 28, 1.7);
+      accent.position.set(0, this.map.id === 'cryo-vault' ? 7 : 6, 0);
+      this.root.add(accent);
+      if (this.map.id !== 'cryo-vault') {
+        const accent2 = new THREE.PointLight(theme.accent2, 24, 22, 1.7);
+        accent2.position.set(this.map.id === 'neon-foundry' ? -18 : 18, 5, this.map.id === 'neon-foundry' ? 10 : -10);
+        this.root.add(accent2);
+      }
     }
   }
 
@@ -379,6 +513,7 @@ export class MapBuilder {
   // -------------------------------------------------------------- jump pads
 
   private buildJumpPads(): void {
+    const lowDetail = this.profile.detailScale < 0.6;
     for (const pad of this.map.jumpPads) {
       const group = new THREE.Group();
       group.position.set(pad.x, pad.y + 0.02, pad.z);
@@ -423,6 +558,7 @@ export class MapBuilder {
         const c = new THREE.Mesh(chevGeo, chevMat);
         c.rotation.x = Math.PI;
         c.position.y = 0.4 + i * 0.45;
+        c.visible = !lowDetail;
         chevrons.push(c);
         group.add(c);
       }
@@ -441,6 +577,7 @@ export class MapBuilder {
       );
       const column = new THREE.Mesh(colGeo, colMat);
       column.position.y = 1.6;
+      column.visible = !lowDetail;
       group.add(column);
 
       this.root.add(group);
@@ -491,6 +628,410 @@ export class MapBuilder {
   }
 
   // -------------------------------------------------------------- map dressing
+
+  private addMergedBoxes(
+    room: string,
+    style: BlockStyle,
+    parts: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[],
+    name: string,
+  ): void {
+    if (parts.length === 0) return;
+    const geometries = parts.map((p) => {
+      const g = new THREE.BoxGeometry(p.w, p.h, p.d);
+      if (p.ry) g.rotateY(p.ry);
+      g.translate(p.x, p.y, p.z);
+      return g;
+    });
+    const merged = mergeGeometries(geometries, false);
+    for (const g of geometries) g.dispose();
+    if (!merged) return;
+    this.track(merged);
+    const mesh = new THREE.Mesh(merged, this.materials.get(style));
+    mesh.name = name;
+    mesh.castShadow = this.profile.shadows;
+    mesh.receiveShadow = this.profile.shadows;
+    this.getRoomGroup(room).add(mesh);
+  }
+
+  private addMergedCylinders(
+    room: string,
+    style: BlockStyle,
+    parts: {
+      x: number;
+      y: number;
+      z: number;
+      rTop: number;
+      rBottom: number;
+      h: number;
+      rx?: number;
+      ry?: number;
+      rz?: number;
+    }[],
+    name: string,
+  ): void {
+    if (parts.length === 0) return;
+    const geometries = parts.map((p) => {
+      const g = new THREE.CylinderGeometry(p.rTop, p.rBottom, p.h, 14, 1);
+      if (p.rx) g.rotateX(p.rx);
+      if (p.ry) g.rotateY(p.ry);
+      if (p.rz) g.rotateZ(p.rz);
+      g.translate(p.x, p.y, p.z);
+      return g;
+    });
+    const merged = mergeGeometries(geometries, false);
+    for (const g of geometries) g.dispose();
+    if (!merged) return;
+    this.track(merged);
+    const mesh = new THREE.Mesh(merged, this.materials.get(style));
+    mesh.name = name;
+    mesh.castShadow = this.profile.shadows;
+    this.getRoomGroup(room).add(mesh);
+  }
+
+  private addRails(room: string, lines: [number, number, number, number][], y: number): void {
+    const posts: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    const rails: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[] = [];
+    for (const [x0, z0, x1, z1] of lines) {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dz);
+      if (len < 0.2) continue;
+      const yaw = Math.atan2(dx, dz);
+      rails.push({ x: (x0 + x1) / 2, y: y + 1.02, z: (z0 + z1) / 2, w: 0.09, h: 0.09, d: len, ry: yaw });
+      rails.push({ x: (x0 + x1) / 2, y: y + 0.55, z: (z0 + z1) / 2, w: 0.07, h: 0.07, d: len, ry: yaw });
+      const count = Math.max(2, Math.ceil(len / 2.1));
+      for (let i = 0; i <= count; i++) {
+        const t = i / count;
+        posts.push({ x: x0 + dx * t, y: y + 0.5, z: z0 + dz * t, w: 0.11, h: 1.0, d: 0.11 });
+      }
+    }
+    this.addMergedBoxes(room, 'trim', posts, `rails-posts-${room}`);
+    this.addMergedBoxes(room, 'pipeMetal', rails, `rails-bars-${room}`);
+  }
+
+  private addGlow(
+    room: string,
+    x: number,
+    y: number,
+    z: number,
+    color: number,
+    scale: number,
+    opacity = 0.4,
+  ): THREE.Sprite {
+    const mat = this.track(
+      new THREE.SpriteMaterial({
+        map: this.glow,
+        color,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x, y, z);
+    sprite.scale.set(scale, scale, 1);
+    this.getRoomGroup(room).add(sprite);
+    return sprite;
+  }
+
+  /** Foundry Zero set dressing. Uses merged/instanced props to stay within budget. */
+  private buildFoundryZeroDecor(): void {
+    const detail = this.profile.detailScale;
+    const railLines: Record<string, [number, number, number, number][]> = {
+      crucible: [
+        [-13, -11, 13, -11],
+        [-13, 11, 13, 11],
+        [-13, -11, -13, 11],
+        [13, -11, 13, 11],
+      ],
+      smelting: [
+        [-28, -31.75, 28, -31.75],
+        [-28, -28.25, 28, -28.25],
+        [28, -31.75, 28, -28.25],
+        [-28, -31.75, -28, -28.25],
+      ],
+      turbine: [
+        [-30, 28.25, 4, 28.25],
+        [-30, 31.75, 4, 31.75],
+        [-30, 28.25, -30, 31.75],
+        [4, 28.25, 4, 31.75],
+      ],
+    };
+    for (const [room, lines] of Object.entries(railLines)) this.addRails(room, lines, 4.2);
+
+    // Reactor shell, core and rings.
+    const shell = this.track(new THREE.CylinderGeometry(6.3, 6.7, 8.4, 28, 1, true));
+    const shellMesh = new THREE.Mesh(shell, this.materials.get('rust'));
+    shellMesh.position.set(0, 4.6, 0);
+    shellMesh.castShadow = this.profile.shadows;
+    this.getRoomGroup('crucible').add(shellMesh);
+    const coreGeo = this.track(new THREE.CylinderGeometry(1.7, 2.1, 7.2, 24, 1));
+    const core = new THREE.Mesh(coreGeo, this.materials.get('emissiveAmber'));
+    core.position.set(0, 4.6, 0);
+    this.getRoomGroup('crucible').add(core);
+    for (let i = 0; i < 3; i++) {
+      const ringGeo = this.track(new THREE.TorusGeometry(7.1 + i * 0.35, 0.09, 6, 72));
+      const ring = new THREE.Mesh(ringGeo, this.materials.get(i % 2 === 0 ? 'emissiveAmber' : 'emissiveCyan'));
+      ring.position.set(0, 3.0 + i * 1.9, 0);
+      ring.rotation.x = Math.PI / 2;
+      ring.userData.noMerge = true;
+      this.getRoomGroup('crucible').add(ring);
+      this.animatedRings.push({ mesh: ring, speed: 0.18 + i * 0.06, axis: 'z' });
+    }
+    this.coreGlow = this.addGlow('crucible', 0, 5.0, 0, 0xff8a3a, 15, 0.5);
+
+    // Emissive light bars. These carry most of the foundry's readability on Low,
+    // where shadows, bloom and environment lighting are disabled.
+    this.addMergedBoxes('crucible', 'emissiveAmber', [
+      { x: 0, y: 2.1, z: -13.85, w: 28, h: 0.08, d: 0.08 },
+      { x: 0, y: 2.1, z: 13.85, w: 28, h: 0.08, d: 0.08 },
+      { x: -15.85, y: 2.1, z: 0, w: 0.08, h: 0.08, d: 24 },
+      { x: 15.85, y: 2.1, z: 0, w: 0.08, h: 0.08, d: 24 },
+      { x: 0, y: 7.4, z: -5.8, w: 14, h: 0.08, d: 0.12 },
+      { x: 0, y: 7.4, z: 5.8, w: 14, h: 0.08, d: 0.12 },
+    ], 'crucible-light-bars');
+    this.addMergedBoxes('smelting', 'emissiveAmber', [
+      { x: 0, y: 3.0, z: -37.3, w: 86, h: 0.08, d: 0.08 },
+      { x: 0, y: 3.0, z: -14.7, w: 86, h: 0.08, d: 0.08 },
+      { x: -47.3, y: 3.0, z: -26, w: 0.08, h: 0.08, d: 22 },
+      { x: 47.3, y: 3.0, z: -26, w: 0.08, h: 0.08, d: 22 },
+      { x: -22, y: 13.35, z: -26, w: 16, h: 0.08, d: 0.5 },
+      { x: 0, y: 13.35, z: -26, w: 16, h: 0.08, d: 0.5 },
+      { x: 22, y: 13.35, z: -26, w: 16, h: 0.08, d: 0.5 },
+    ], 'smelting-light-bars');
+    this.addMergedBoxes('turbine', 'emissiveCyan', [
+      { x: -16, y: 2.6, z: 37.3, w: 58, h: 0.08, d: 0.08 },
+      { x: -47.3, y: 2.6, z: 26, w: 0.08, h: 0.08, d: 22 },
+      { x: 15.3, y: 2.6, z: 26, w: 0.08, h: 0.08, d: 22 },
+      { x: -16, y: 12.35, z: 26, w: 54, h: 0.08, d: 0.5 },
+    ], 'turbine-light-bars');
+    this.addMergedBoxes('cargo', 'emissiveAmber', [
+      { x: 32, y: 0.14, z: 37.3, w: 28, h: 0.07, d: 0.25 },
+      { x: 47.3, y: 2.4, z: 26, w: 0.08, h: 0.08, d: 20 },
+      { x: 16.7, y: 2.4, z: 26, w: 0.08, h: 0.08, d: 20 },
+      { x: 32, y: 9.4, z: 37.3, w: 28, h: 0.08, d: 0.12 },
+    ], 'cargo-light-bars');
+    this.addMergedBoxes('control', 'emissiveCyan', [
+      { x: 32, y: 2.2, z: -13.7, w: 26, h: 0.08, d: 0.08 },
+      { x: 47.5, y: 2.2, z: 0, w: 0.08, h: 0.08, d: 24 },
+      { x: 32, y: 9.4, z: 0, w: 26, h: 0.08, d: 0.4 },
+    ], 'control-light-bars');
+    this.addMergedBoxes('west-hall', 'emissiveCyan', [
+      { x: -32, y: 2.2, z: -13.7, w: 26, h: 0.08, d: 0.08 },
+      { x: -47.5, y: 2.2, z: 0, w: 0.08, h: 0.08, d: 24 },
+      { x: -32, y: 9.4, z: 0, w: 26, h: 0.08, d: 0.4 },
+    ], 'west-light-bars');
+
+    // Smelting structural rhythm: wall ribs, ceiling trusses and hanging lamps.
+    const smeltRibs: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    for (let z = -36; z <= -16; z += 5) {
+      smeltRibs.push(
+        { x: -47.4, y: 5.2, z, w: 0.22, h: 10.4, d: 0.22 },
+        { x: 47.4, y: 5.2, z, w: 0.22, h: 10.4, d: 0.22 },
+      );
+    }
+    for (let x = -44; x <= 44; x += 8) {
+      smeltRibs.push({ x, y: 13.2, z: -26, w: 0.25, h: 0.25, d: 22 });
+    }
+    this.addMergedBoxes('smelting', 'trim', smeltRibs, 'smelting-ribs');
+    this.addMergedBoxes('smelting', 'panel', [
+      { x: -47.4, y: 4.4, z: -26, w: 0.1, h: 0.3, d: 22 },
+      { x: 47.4, y: 4.4, z: -26, w: 0.1, h: 0.3, d: 22 },
+      { x: -47.4, y: 8.0, z: -26, w: 0.1, h: 0.3, d: 22 },
+      { x: 47.4, y: 8.0, z: -26, w: 0.1, h: 0.3, d: 22 },
+      { x: 0, y: 10.6, z: -22, w: 88, h: 0.5, d: 0.9 },
+    ], 'smelting-panels');
+    this.addMergedBoxes('smelting', 'emissiveAmber', [
+      ...[-32, -16, 0, 16, 32].map((x) => ({ x, y: 8.6, z: -26, w: 3.2, h: 0.08, d: 0.6 })),
+      { x: 0, y: 10.85, z: -22, w: 50, h: 0.06, d: 0.12 },
+    ], 'smelting-lamps');
+    this.addMergedCylinders('smelting', 'pipeMetal', [
+      { x: 0, y: 12.6, z: -34, rTop: 0.36, rBottom: 0.36, h: 84, rz: Math.PI / 2 },
+      { x: 0, y: 12.0, z: -18, rTop: 0.28, rBottom: 0.28, h: 84, rz: Math.PI / 2 },
+      { x: -38, y: 9.4, z: -26, rTop: 0.55, rBottom: 0.65, h: 6.2 },
+      { x: 38, y: 9.4, z: -26, rTop: 0.55, rBottom: 0.65, h: 6.2 },
+    ], 'smelting-overhead-pipes');
+    this.addMergedBoxes('smelting', 'darkMetal', [
+      { x: -16, y: 2.0, z: -22, w: 5, h: 4, d: 1.2 },
+      { x: 16, y: 2.0, z: -22, w: 5, h: 4, d: 1.2 },
+      { x: 0, y: 1.1, z: -20, w: 8, h: 2.2, d: 1.0 },
+    ], 'smelting-cover');
+    this.addMergedBoxes('smelting', 'warning', [
+      { x: -16, y: 0.08, z: -20.8, w: 5.2, h: 0.08, d: 0.3 },
+      { x: 16, y: 0.08, z: -20.8, w: 5.2, h: 0.08, d: 0.3 },
+      { x: 0, y: 0.08, z: -18.8, w: 8.2, h: 0.08, d: 0.3 },
+    ], 'smelting-hazard');
+
+    // Smelting: pipe runs, valves, crane cables, furnace light.
+    const smeltPipes = [
+      { x: -40, y: 6.2, z: -36, rTop: 0.32, rBottom: 0.32, h: 20, rx: Math.PI / 2 },
+      { x: 40, y: 6.2, z: -36, rTop: 0.32, rBottom: 0.32, h: 20, rx: Math.PI / 2 },
+      { x: -40, y: 7.3, z: -20, rTop: 0.22, rBottom: 0.22, h: 28, rz: Math.PI / 2 },
+      { x: 40, y: 7.3, z: -20, rTop: 0.22, rBottom: 0.22, h: 28, rz: Math.PI / 2 },
+      { x: 0, y: 9.4, z: -36, rTop: 0.18, rBottom: 0.18, h: 28, rz: Math.PI / 2 },
+    ];
+    this.addMergedCylinders('smelting', 'pipeMetal', smeltPipes, 'smelting-pipes');
+    this.addMergedBoxes(
+      'smelting',
+      'darkMetal',
+      [
+        { x: 0, y: 11.2, z: -30, w: 0.28, h: 3.2, d: 0.28 },
+        { x: 0, y: 8.4, z: -30, w: 2.2, h: 0.22, d: 2.2 },
+        { x: -24, y: 9.9, z: -30, w: 0.22, h: 0.22, d: 10 },
+        { x: 24, y: 9.9, z: -30, w: 0.22, h: 0.22, d: 10 },
+      ],
+      'smelting-crane',
+    );
+    if (detail > 0.6) {
+      this.addGlow('smelting', -33, 5.2, -24, 0xff6a2a, 8, 0.35);
+      this.addGlow('smelting', 33, 5.2, -24, 0xff6a2a, 8, 0.35);
+      this.addGlow('smelting', 0, 4.6, -30, 0xffa53a, 9, 0.28);
+    }
+
+    // Turbine: drums, pipe runs and warning glow.
+    this.addMergedCylinders(
+      'turbine',
+      'copper',
+      [
+        { x: -34, y: 4.2, z: 26, rTop: 3.4, rBottom: 3.8, h: 8, rx: Math.PI / 2 },
+        { x: 4, y: 4.0, z: 24, rTop: 2.4, rBottom: 2.7, h: 6.4, rx: Math.PI / 2 },
+        { x: -36, y: 6.2, z: 36, rTop: 0.28, rBottom: 0.28, h: 16, rz: Math.PI / 2 },
+        { x: 12, y: 5.2, z: 34, rTop: 0.24, rBottom: 0.24, h: 14, rz: Math.PI / 2 },
+      ],
+      'turbine-drums',
+    );
+    if (detail > 0.6) this.addGlow('turbine', -34, 5.2, 26, 0x37e6ff, 10, 0.3);
+
+    // Control: consoles, holo table and screens.
+    const consoleBoxes: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    const screenBoxes: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    for (const z of [-10, -4, 4, 10]) {
+      consoleBoxes.push({ x: 22, y: 0.6, z, w: 2.8, h: 1.2, d: 1.5 });
+      screenBoxes.push({ x: 22, y: 1.05, z: z - 0.76, w: 2.5, h: 0.7, d: 0.04 });
+      screenBoxes.push({ x: 20.55, y: 1.0, z, w: 0.04, h: 0.5, d: 0.9 });
+    }
+    consoleBoxes.push({ x: 34, y: 0.7, z: -10, w: 3.2, h: 1.4, d: 1.4 });
+    screenBoxes.push({ x: 34, y: 1.3, z: -10.75, w: 2.8, h: 0.65, d: 0.04 });
+    this.addMergedBoxes('control', 'panel', consoleBoxes, 'control-consoles');
+    this.addMergedBoxes('control', 'emissiveCyan', screenBoxes, 'control-screens');
+    this.addMergedCylinders(
+      'control',
+      'metal',
+      [{ x: 34, y: 0.55, z: 8, rTop: 2.2, rBottom: 2.4, h: 1.1 }],
+      'control-holo-table',
+    );
+    if (detail > 0.6) this.addGlow('control', 34, 1.5, 8, 0x37e6ff, 5, 0.32);
+
+    // West hall: coolant tanks and pipe runs.
+    this.addMergedCylinders(
+      'west-hall',
+      'pipeMetal',
+      [
+        { x: -30, y: 2.2, z: -8, rTop: 1.5, rBottom: 1.6, h: 4.4 },
+        { x: -30, y: 2.2, z: 8, rTop: 1.5, rBottom: 1.6, h: 4.4 },
+        { x: -22, y: 5.6, z: 0, rTop: 0.4, rBottom: 0.4, h: 20, rz: Math.PI / 2 },
+        { x: -46, y: 5.2, z: -10, rTop: 0.3, rBottom: 0.3, h: 16, rx: Math.PI / 2 },
+        { x: -46, y: 6.0, z: 10, rTop: 0.24, rBottom: 0.24, h: 16, rx: Math.PI / 2 },
+      ],
+      'west-tanks',
+    );
+
+    // Cargo: crane, container details and open-sky warning lights.
+    this.addMergedBoxes(
+      'cargo',
+      'darkMetal',
+      [
+        { x: 32, y: 11.4, z: 26, w: 28, h: 0.4, d: 0.5 },
+        { x: 32, y: 10.1, z: 26, w: 0.35, h: 2.8, d: 0.35 },
+        { x: 22, y: 8.4, z: 26, w: 0.28, h: 1.1, d: 0.28 },
+        { x: 42, y: 8.4, z: 26, w: 0.28, h: 1.1, d: 0.28 },
+      ],
+      'cargo-crane',
+    );
+    this.addMergedBoxes(
+      'cargo',
+      'warning',
+      [
+        { x: 24, y: 0.1, z: 18.4, w: 6.2, h: 0.08, d: 0.3 },
+        { x: 40, y: 0.1, z: 21.6, w: 5.2, h: 0.08, d: 0.3 },
+      ],
+      'cargo-hazard',
+    );
+
+    // Basement: cable trays, valves and emergency strips.
+    this.addMergedCylinders(
+      'coolant',
+      'pipeMetal',
+      [
+        { x: 0, y: -0.7, z: -6.8, rTop: 0.24, rBottom: 0.24, h: 84, rz: Math.PI / 2 },
+        { x: 0, y: -0.7, z: 6.8, rTop: 0.24, rBottom: 0.24, h: 84, rz: Math.PI / 2 },
+        { x: -20, y: -1.1, z: 0, rTop: 0.12, rBottom: 0.12, h: 14, rx: Math.PI / 2 },
+        { x: 20, y: -1.1, z: 0, rTop: 0.12, rBottom: 0.12, h: 14, rx: Math.PI / 2 },
+      ],
+      'basement-pipes',
+    );
+    this.addMergedBoxes(
+      'coolant',
+      'emissiveRed',
+      [
+        { x: -20, y: -1.25, z: 0, w: 2.2, h: 0.07, d: 10 },
+        { x: 20, y: -1.25, z: 0, w: 2.2, h: 0.07, d: 10 },
+      ],
+      'basement-lights',
+    );
+
+    if (detail > 0.7) {
+      // Optional small set dressing: wall vents, pipe brackets, floor lamps.
+      const vents: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+      for (const x of [-42, -24, 0, 24, 42]) {
+        vents.push({ x, y: 7.2, z: -37.45, w: 2.2, h: 1.2, d: 0.12 });
+        vents.push({ x, y: 6.0, z: 37.45, w: 2.2, h: 1.0, d: 0.12 });
+      }
+      this.addMergedBoxes('smelting', 'vent', vents.slice(0, 5), 'smelting-vents');
+      this.addMergedBoxes('turbine', 'vent', vents.slice(5), 'turbine-vents');
+      this.addMergedBoxes(
+        'cargo',
+        'emissiveAmber',
+        [{ x: 32, y: 0.12, z: 18.2, w: 30, h: 0.06, d: 0.3 }],
+        'cargo-amber-line',
+      );
+    }
+
+    // Environmental signage (skipped on Low to save draw calls).
+    if (detail > 0.6) {
+    const signs: [string, string, number, number, number, string][] = [
+      ['crucible', 'CRUCIBLE', 0, 7.4, -13.2, '#ffb066'],
+      ['smelting', 'SMELTING', 0, 7.4, -37.2, '#ff8a3a'],
+      ['turbine', 'TURBINE', -16, 7.2, 37.2, '#8fe9ff'],
+      ['cargo', 'LOADING BAY', 32, 7.8, 38.8, '#ffb066'],
+      ['control', 'CONTROL', 32, 7.0, -13.2, '#9dff5a'],
+      ['coolant', 'COOLANT', 0, -1.0, 7.2, '#ff6a5a'],
+    ];
+    for (const [room, text, x, y, z, color] of signs) {
+      const label = makeTextSprite(text, color, { wide: true });
+      label.position.set(x, y, z);
+      label.scale.set(4.8, 1.5, 1);
+      label.material.opacity = 0.55;
+      this.getRoomGroup(room).add(label);
+      this.disposables.push(label.material as THREE.SpriteMaterial);
+      if ((label.material as THREE.SpriteMaterial).map) {
+        this.disposables.push((label.material as THREE.SpriteMaterial).map!);
+      }
+    }
+    }
+
+    // Light pools around the main halls (Medium/High only).
+    if (!this.profile.cheapMaterials) {
+      const amber = new THREE.PointLight(0xff8a3a, 36, 30, 1.7);
+      amber.position.set(0, 5.2, -30);
+      this.root.add(amber);
+      const cyan = new THREE.PointLight(0x37e6ff, 24, 24, 1.8);
+      cyan.position.set(32, 2.2, 0);
+      this.root.add(cyan);
+    }
+  }
 
   private buildFoundryDecor(): void {
     const accent = new THREE.Color(this.map.theme.accent);
@@ -1182,7 +1723,8 @@ export class MapBuilder {
 
   // ------------------------------------------------------------------ update
 
-  update(dt: number, timeMs: number, beacons: BeaconState[] | null): void {
+  update(dt: number, timeMs: number, beacons: BeaconState[] | null, cameraPos?: THREE.Vector3): void {
+    if (cameraPos) this.updateRoomVisibility(cameraPos);
     const t = timeMs / 1000;
     this.elapsed += dt;
     for (const r of this.animatedRings) {
@@ -1226,6 +1768,9 @@ export class MapBuilder {
         ringMat.opacity *= 0.28;
         ring2Mat.opacity *= 0.28;
       }
+      // Only the active objective needs full geometry; inactive nodes would
+      // otherwise cost five draw calls each for no gameplay value.
+      b.group.visible = b.active;
     }
 
     for (const p of this.jumpPads) {
@@ -1287,5 +1832,8 @@ export class MapBuilder {
     this.materials.dispose();
     this.glow.dispose();
     this.root.clear();
+    this.roomGroups.clear();
+    this.portalGraph = null;
+    this.lastRoomId = null;
   }
 }

@@ -5,6 +5,13 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { GameSettings, Quality } from './Settings';
+import {
+  checkRenderBudget,
+  estimateSceneTextureMemory,
+  RENDER_BUDGETS,
+  type RenderBudget,
+  type RenderBudgetViolation,
+} from './RenderBudget';
 
 export interface QualityProfile {
   bloom: boolean;
@@ -15,6 +22,46 @@ export interface QualityProfile {
   particleScale: number;
   envMap: boolean;
   maxDpr: number;
+  /** Use cheap Lambert/basic materials on the Low profile. */
+  cheapMaterials: boolean;
+  /** 0..1 scale for optional prop/set dressing details. */
+  detailScale: number;
+  /** Split map geometry into room groups for portal/frustum culling. */
+  roomCulling: boolean;
+  /** Lowest adaptive render scale permitted by the profile. */
+  minAdaptive: number;
+  /** Starting adaptive scale for a profile; Low reserves a small 60 FPS margin. */
+  initialAdaptive: number;
+  /** Highest adaptive scale the profile may raise itself to. */
+  maxAdaptive: number;
+  budget: RenderBudget;
+}
+
+export interface FrameStats {
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  /** FPS derived from the slowest 1% of recorded frame times. */
+  low1Fps: number;
+  avgFps: number;
+  samples: number;
+}
+
+export interface RenderStats {
+  fps: number;
+  frame: FrameStats;
+  calls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  /** Estimated scene texture bytes; approximate for compressed formats. */
+  textureBytes: number;
+  programs: number;
+  pixelRatio: number;
+  resolution: number;
+  quality: Quality;
+  budget: RenderBudget;
+  violations: RenderBudgetViolation[];
 }
 
 export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
@@ -24,9 +71,16 @@ export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
     shadows: false,
     shadowMapSize: 0,
     pixelRatioCap: 1,
-    particleScale: 0.35,
+    particleScale: 0.25,
     envMap: false,
     maxDpr: 1,
+    cheapMaterials: true,
+    detailScale: 0.55,
+    roomCulling: false,
+    minAdaptive: 0.75,
+    initialAdaptive: 0.75,
+    maxAdaptive: 0.9,
+    budget: RENDER_BUDGETS.low,
   },
   medium: {
     bloom: true,
@@ -37,6 +91,13 @@ export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
     particleScale: 0.7,
     envMap: true,
     maxDpr: 1.5,
+    cheapMaterials: false,
+    detailScale: 0.8,
+    roomCulling: true,
+    minAdaptive: 0.65,
+    initialAdaptive: 1,
+    maxAdaptive: 1,
+    budget: RENDER_BUDGETS.medium,
   },
   high: {
     bloom: true,
@@ -47,6 +108,13 @@ export const QUALITY_PROFILES: Record<Quality, QualityProfile> = {
     particleScale: 1,
     envMap: true,
     maxDpr: 2,
+    cheapMaterials: false,
+    detailScale: 1,
+    roomCulling: true,
+    minAdaptive: 0.6,
+    initialAdaptive: 1,
+    maxAdaptive: 1,
+    budget: RENDER_BUDGETS.high,
   },
 };
 
@@ -72,16 +140,21 @@ export class Renderer {
   private frameAccum = 0;
   private frameCount = 0;
   private scaleTimer = 0;
+  private readonly frameTimes = new Float32Array(600);
+  private frameTimeCount = 0;
+  private frameTimeIndex = 0;
   fps = 60;
 
   constructor(canvas: HTMLCanvasElement, settings: GameSettings) {
     this.canvas = canvas;
     this.quality = settings.quality;
     this.profile = QUALITY_PROFILES[settings.quality];
+    this.adaptive = this.profile.initialAdaptive;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      // Low starts without MSAA; this is a meaningful integrated-GPU saving.
+      antialias: settings.quality !== 'low',
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
@@ -90,6 +163,9 @@ export class Renderer {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setClearColor(0x03060b, 1);
+    // Accumulate world + weapon-overlay + post passes for one frame, then
+    // inspect totals through getStats().
+    this.renderer.info.autoReset = false;
 
     this.camera = new THREE.PerspectiveCamera(settings.fov, 1, 0.06, 400);
     this.camera.rotation.order = 'YXZ';
@@ -115,6 +191,7 @@ export class Renderer {
     if (q === this.quality && this.profile) return;
     this.quality = q;
     this.profile = QUALITY_PROFILES[q];
+    this.adaptive = this.profile.initialAdaptive;
     if (this.profile.shadows) {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -178,6 +255,14 @@ export class Renderer {
   }
 
   update(dt: number): void {
+    // Frame-time ring buffer for p50/p95/p99 and 1% low reporting.
+    const frameMs = dt * 1000;
+    if (Number.isFinite(frameMs) && frameMs >= 0) {
+      this.frameTimes[this.frameTimeIndex] = frameMs;
+      this.frameTimeIndex = (this.frameTimeIndex + 1) % this.frameTimes.length;
+      this.frameTimeCount = Math.min(this.frameTimeCount + 1, this.frameTimes.length);
+    }
+
     // FPS EMA + adaptive resolution.
     this.frameAccum += dt;
     this.frameCount++;
@@ -188,18 +273,20 @@ export class Renderer {
       this.frameAccum = 0;
       this.frameCount = 0;
     }
-    if (this.scaleTimer >= 1.5) {
+    if (this.scaleTimer >= 2.5) {
       this.scaleTimer = 0;
       if (this.autoScale) {
-        if (this.fps < 48 && this.adaptive > 0.6) {
-          this.adaptive = Math.max(0.6, this.adaptive - 0.08);
+        // Keep headroom for the 60 FPS target instead of waiting for a 48 FPS
+        // floor. The Low profile has a 0.75 minimum render scale.
+        if (this.fps < 55 && this.adaptive > this.profile.minAdaptive) {
+          this.adaptive = Math.max(this.profile.minAdaptive, this.adaptive - 0.08);
           this.applyPixelRatio();
           if (this.composer) {
             this.composer.setPixelRatio(this.effectiveRatio());
             this.composer.setSize(window.innerWidth, window.innerHeight);
           }
-        } else if (this.fps > 58 && this.adaptive < 1) {
-          this.adaptive = Math.min(1, this.adaptive + 0.04);
+        } else if (this.fps > 62 && this.adaptive < this.profile.maxAdaptive) {
+          this.adaptive = Math.min(this.profile.maxAdaptive, this.adaptive + 0.04);
           this.applyPixelRatio();
           if (this.composer) {
             this.composer.setPixelRatio(this.effectiveRatio());
@@ -208,6 +295,63 @@ export class Renderer {
         }
       }
     }
+  }
+
+  getFrameStats(): FrameStats {
+    const count = this.frameTimeCount;
+    if (count === 0) {
+      return { p50Ms: 0, p95Ms: 0, p99Ms: 0, low1Fps: 0, avgFps: 0, samples: 0 };
+    }
+    const sorted = Array.from(this.frameTimes.slice(0, count)).sort((a, b) => a - b);
+    const at = (percentile: number): number =>
+      sorted[Math.min(count - 1, Math.max(0, Math.floor((count - 1) * percentile)))];
+    const slowCount = Math.max(1, Math.ceil(count * 0.01));
+    let slowTotal = 0;
+    for (let i = count - slowCount; i < count; i++) slowTotal += sorted[i];
+    const avgMs = sorted.reduce((sum, value) => sum + value, 0) / count;
+    return {
+      p50Ms: at(0.5),
+      p95Ms: at(0.95),
+      p99Ms: at(0.99),
+      low1Fps: slowTotal > 0 ? 1000 / (slowTotal / slowCount) : 0,
+      avgFps: avgMs > 0 ? 1000 / avgMs : 0,
+      samples: count,
+    };
+  }
+
+  resetFrameStats(): void {
+    this.frameTimeCount = 0;
+    this.frameTimeIndex = 0;
+  }
+
+  /**
+   * Current render statistics and budget check. Pass the active world scene to
+   * include an estimated texture-memory reading.
+   */
+  getStats(scene?: THREE.Object3D): RenderStats {
+    const info = this.renderer.info;
+    const textureEstimate = scene
+      ? estimateSceneTextureMemory(scene)
+      : { textureCount: 0, bytes: 0 };
+    const budget = this.profile.budget;
+    const stats = {
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      textures: info.memory.textures,
+      textureBytes: textureEstimate.bytes,
+      geometries: info.memory.geometries,
+    };
+    return {
+      fps: Math.round(this.fps),
+      frame: this.getFrameStats(),
+      ...stats,
+      programs: info.programs?.length ?? 0,
+      pixelRatio: this.renderer.getPixelRatio(),
+      resolution: this.resolutionNow,
+      quality: this.quality,
+      budget,
+      violations: checkRenderBudget(stats, budget),
+    };
   }
 
   private ensureComposer(scene: THREE.Scene, camera: THREE.Camera): void {
@@ -257,6 +401,7 @@ export class Renderer {
   }
 
   render(scene: THREE.Scene, camera: THREE.Camera): void {
+    this.renderer.info.reset();
     this.ensureComposer(scene, camera);
     if (this.composer) {
       this.composer.render();

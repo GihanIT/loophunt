@@ -108,13 +108,18 @@ async function moveA(c: Client, from: { x: number; y: number; z: number }, to: {
   await sleep(180);
 }
 
-function findFiringSpot(target: { x: number; z: number }, colliders: ReturnType<typeof getMapColliders>): { x: number; y: number; z: number } | null {
-  for (let radius = 5; radius <= 9; radius += 2) {
+function findFiringSpot(
+  target: { x: number; z: number },
+  colliders: ReturnType<typeof getMapColliders>,
+  minRadius = 5,
+  maxRadius = 9,
+): { x: number; y: number; z: number } | null {
+  for (let radius = minRadius; radius <= maxRadius; radius += 1) {
     for (let i = 0; i < 24; i++) {
       const angle = (i / 24) * Math.PI * 2;
       const x = target.x + Math.cos(angle) * radius;
       const z = target.z + Math.sin(angle) * radius;
-      if (Math.abs(x) > 29 || Math.abs(z) > 29) continue;
+      if (Math.abs(x) > 48 || Math.abs(z) > 38) continue;
       const eye = { x, y: 1.65, z };
       const dx = target.x - eye.x;
       const dy = 1.0 - eye.y;
@@ -264,9 +269,13 @@ async function main(): Promise<void> {
   );
   assert(true, 'reload completed and refilled the magazine');
 
-  // Grenade from above
+  // Grenade from a nearby line-of-sight spot, thrown straight down. The fuse is
+  // long enough that a forward throw can overshoot; a vertical drop explodes
+  // beside the target without relying on catwalk/roof geometry.
   const poseD2 = loopPoseAt(loops.get(D)!, Date.now());
-  await moveA(A, aPos, { x: poseD2.x, y: 6, z: poseD2.z + 1.2 });
+  const grenadeSpot = findFiringSpot(poseD2, colliders, 2, 4);
+  assert(!!grenadeSpot, 'found grenade throw spot');
+  await moveA(A, aPos, grenadeSpot!);
   await sleep(250);
   const aTop = tuple(A, A.id)!;
   const hurtBefore = D.messages.filter((m) => m.type === 'hurt').length;

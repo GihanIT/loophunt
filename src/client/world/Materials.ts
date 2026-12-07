@@ -52,11 +52,24 @@ const SPECS: Record<Exclude<BlockStyle, never>, SurfaceSpec> = {
   },
   white: { base: 0xb9cddb, metalness: 0.28, roughness: 0.38, panel: 1.4, line: 0x7f99ab, lineStrength: 0.22, tint: 0.08 },
   trim: { base: 0x52616f, metalness: 0.62, roughness: 0.3, panel: 0.6, line: 0x8fa9bb, lineStrength: 0.26 },
+  concrete: { base: 0x4b504f, metalness: 0.06, roughness: 0.9, panel: 3.4, line: 0x2b302f, lineStrength: 0.2, tint: 0.07, grime: 0.12 },
+  concreteDark: { base: 0x2d3232, metalness: 0.04, roughness: 0.94, panel: 4.2, line: 0x171b1b, lineStrength: 0.16, grime: 0.14 },
+  rust: { base: 0x6d432b, metalness: 0.5, roughness: 0.68, panel: 1.15, line: 0x2d1a12, lineStrength: 0.34, tint: 0.24, grime: 0.2 },
+  pipeMetal: { base: 0x3d4a52, metalness: 0.82, roughness: 0.34, panel: 2.0, line: 0x1d272d, lineStrength: 0.26, tint: 0.1 },
+  vent: { base: 0x2d353b, metalness: 0.62, roughness: 0.5, panel: 0.8, line: 0x171d21, lineStrength: 0.4, tint: 0.08 },
+  panel: { base: 0x39444c, metalness: 0.5, roughness: 0.42, panel: 1.5, line: 0x6e8494, lineStrength: 0.3, tint: 0.14 },
+  warning: { base: 0x2a2a2a, metalness: 0.3, roughness: 0.58, panel: 1.3, stripes: true },
+  rubber: { base: 0x15191c, metalness: 0.03, roughness: 0.96, panel: 99, tint: 0.04 },
+  copper: { base: 0x8a4f2c, metalness: 0.78, roughness: 0.38, panel: 1.5, line: 0x4a2314, lineStrength: 0.24, tint: 0.18 },
+  glassDark: { base: 0x18313c, metalness: 0.25, roughness: 0.08, panel: 99, transparent: true, opacity: 0.24, flat: true },
   emissiveCyan: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0x28e6ff, emissiveIntensity: 1.5 },
   emissiveOrange: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xff7a2a, emissiveIntensity: 1.5 },
   emissiveBlue: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0x6f9bff, emissiveIntensity: 1.5 },
   emissiveViolet: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xa05cff, emissiveIntensity: 1.5 },
   emissiveWhite: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xd8f4ff, emissiveIntensity: 1.3 },
+  emissiveRed: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xff3b2f, emissiveIntensity: 1.6 },
+  emissiveAmber: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xffa53a, emissiveIntensity: 1.55 },
+  emissiveLime: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0x9dff5a, emissiveIntensity: 1.35 },
   energy: { base: 0x37f0ff, metalness: 0, roughness: 1, panel: 1, transparent: true, opacity: 0.3, flat: true },
 };
 
@@ -64,25 +77,42 @@ function hex(c: number): string {
   return `vec3(${new THREE.Color(c).r.toFixed(4)},${new THREE.Color(c).g.toFixed(4)},${new THREE.Color(c).b.toFixed(4)})`;
 }
 
-function createSurface(spec: SurfaceSpec, key: string): THREE.Material {
+function createSurface(spec: SurfaceSpec, key: string, lowCost = false): THREE.Material {
   if (spec.emissive !== undefined) {
-    const m = new THREE.MeshStandardMaterial({
-      color: 0x040404,
-      emissive: spec.emissive,
-      emissiveIntensity: spec.emissiveIntensity ?? 2.2,
-      metalness: 0.1,
-      roughness: 0.5,
-      toneMapped: false,
-    });
+    const m = lowCost
+      ? new THREE.MeshBasicMaterial({
+          color: spec.emissive,
+          toneMapped: false,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x040404,
+          emissive: spec.emissive,
+          emissiveIntensity: spec.emissiveIntensity ?? 2.2,
+          metalness: 0.1,
+          roughness: 0.5,
+          toneMapped: false,
+        });
     m.userData.surfaceKey = key;
     return m;
   }
-  if (key === 'glass') {
+  if (key === 'glass' || key === 'glassDark') {
+    if (lowCost) {
+      const m = new THREE.MeshBasicMaterial({
+        color: spec.base,
+        transparent: true,
+        opacity: spec.opacity ?? 0.17,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      m.userData.surfaceKey = key;
+      return m;
+    }
     const m = new THREE.MeshPhysicalMaterial({
-      color: 0x7fd4ff,
+      color: spec.base,
       metalness: 0.1,
       roughness: 0.05,
-      emissive: 0x0a2230,
+      emissive: key === 'glassDark' ? 0x06161d : 0x0a2230,
       emissiveIntensity: 0.55,
       transparent: true,
       opacity: spec.opacity ?? 0.17,
@@ -102,6 +132,16 @@ function createSurface(spec: SurfaceSpec, key: string): THREE.Material {
       depthWrite: false,
       side: THREE.DoubleSide,
       toneMapped: false,
+    });
+    m.userData.surfaceKey = key;
+    return m;
+  }
+
+  if (lowCost) {
+    const m = new THREE.MeshLambertMaterial({
+      color: spec.base,
+      emissive: spec.emissive ?? 0x000000,
+      emissiveIntensity: spec.emissiveIntensity ?? 0,
     });
     m.userData.surfaceKey = key;
     return m;
@@ -194,9 +234,9 @@ export class MaterialLibrary {
   private materials = new Map<BlockStyle, THREE.Material>();
   private disposables: THREE.Material[] = [];
 
-  constructor() {
+  constructor(lowCost = false) {
     (Object.keys(SPECS) as BlockStyle[]).forEach((style) => {
-      const mat = createSurface(SPECS[style], style);
+      const mat = createSurface(SPECS[style], style, lowCost);
       this.materials.set(style, mat);
       this.disposables.push(mat);
     });

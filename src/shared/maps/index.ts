@@ -1,8 +1,15 @@
-import { colliderFromBox, type Collider } from '../sim/collision';
+import { buildColliderHash, type SpatialHash } from '../sim/spatialHash';
+import type { Collider } from '../sim/collision';
 import type { MapId } from '../types';
 import { cryoVault } from './cryoVault';
 import { neonFoundry } from './neonFoundry';
 import { orbitalRift } from './orbitalRift';
+import {
+  buildGameplayData,
+  buildVisualData,
+  type MapGameplayData,
+  type MapVisualData,
+} from './schema';
 import type { MapDefinition } from './types';
 
 export const MAPS: Record<MapId, MapDefinition> = {
@@ -17,19 +24,51 @@ export function getMap(id: MapId): MapDefinition {
   return MAPS[id] ?? neonFoundry;
 }
 
-const colliderCache = new Map<MapId, Collider[]>();
+const gameplayCache = new Map<MapId, MapGameplayData>();
+const visualCache = new Map<MapId, MapVisualData>();
+const hashCache = new Map<MapId, SpatialHash>();
+
+/**
+ * Shared gameplay view: colliders, spawns, objectives, bounds and room/portal
+ * metadata. Server code should depend on this rather than visual blocks.
+ */
+export function getMapGameplay(id: MapId): MapGameplayData {
+  let data = gameplayCache.get(id);
+  if (!data) {
+    data = buildGameplayData(getMap(id));
+    gameplayCache.set(id, data);
+  }
+  return data;
+}
+
+/** Client-only visual view: theme, authored blocks/props, extras and minimap. */
+export function getMapVisual(id: MapId): MapVisualData {
+  let data = visualCache.get(id);
+  if (!data) {
+    data = buildVisualData(getMap(id));
+    visualCache.set(id, data);
+  }
+  return data;
+}
 
 /** Solid AABB colliders for gameplay + raycasts. Cached. */
 export function getMapColliders(id: MapId): Collider[] {
-  let c = colliderCache.get(id);
-  if (c) return c;
-  const map = getMap(id);
-  c = map.blocks
-    .filter((b) => b.solid)
-    .map((b) => colliderFromBox({ x: b.x, y: b.y, z: b.z, w: b.w, h: b.h, d: b.d }));
-  colliderCache.set(id, c);
-  return c;
+  return getMapGameplay(id).colliders;
 }
 
-export type { MapDefinition } from './types';
+/**
+ * Spatial-hash broadphase for the map's colliders. Infrastructure for M1+;
+ * gameplay still uses the shared collider array until broadphase parity is
+ * validated in the renderer/netcode integration.
+ */
+export function getMapColliderHash(id: MapId): SpatialHash {
+  let hash = hashCache.get(id);
+  if (!hash) {
+    hash = buildColliderHash(getMapColliders(id));
+    hashCache.set(id, hash);
+  }
+  return hash;
+}
+
+export type { MapDefinition, MapGameplayData, MapVisualData };
 export { MAPS as ALL_MAPS };

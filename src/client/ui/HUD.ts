@@ -83,6 +83,23 @@ const TEMPLATE = `
     <div class="killfeed" id="killfeed"></div>
   </div>
 
+  <div class="minimap-panel hidden" id="minimap-panel">
+    <div class="minimap-head"><span>LOCAL MAP</span><b id="minimap-level">GROUND</b></div>
+    <canvas id="minimap-canvas"></canvas>
+    <div class="minimap-foot"><kbd>M</kbd> TACTICAL MAP</div>
+  </div>
+
+  <div class="bigmap-overlay hidden" id="bigmap-overlay">
+    <div class="bigmap-panel">
+      <header>
+        <div><div class="eyebrow">TACTICAL OVERLAY</div><h2 id="bigmap-title">FOUNDRY ZERO</h2></div>
+        <div class="bigmap-hint"><kbd>M</kbd> CLOSE</div>
+      </header>
+      <canvas id="bigmap-canvas"></canvas>
+      <footer>NO ENEMY TELEMETRY · OWN ECHO + ACTIVE OBJECTIVE</footer>
+    </div>
+  </div>
+
   <div class="anchor-panel hidden" id="anchor-panel">
     <div class="anchor-panel-head"><span>ANCHOR SYNC</span><b id="anchor-state">ALIGN</b></div>
     <div class="anchor-progress"><i id="anchor-fill"></i></div>

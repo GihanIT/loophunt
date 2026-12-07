@@ -15,11 +15,24 @@ export type BlockStyle =
   | 'iceDark'
   | 'white'
   | 'trim'
+  | 'concrete'
+  | 'concreteDark'
+  | 'rust'
+  | 'pipeMetal'
+  | 'vent'
+  | 'panel'
+  | 'warning'
+  | 'rubber'
+  | 'copper'
+  | 'glassDark'
   | 'emissiveCyan'
   | 'emissiveOrange'
   | 'emissiveBlue'
   | 'emissiveViolet'
   | 'emissiveWhite'
+  | 'emissiveRed'
+  | 'emissiveAmber'
+  | 'emissiveLime'
   | 'energy';
 
 export interface MapBlock {
@@ -32,6 +45,8 @@ export interface MapBlock {
   style: BlockStyle;
   solid: boolean;
   yaw?: number;
+  /** Optional explicit room assignment for grouped rendering/culling. */
+  room?: string;
 }
 
 export interface SpawnPoint {
@@ -74,6 +89,58 @@ export interface MapTheme {
   ambientSound: 'foundry' | 'orbital' | 'cryo';
 }
 
+/** Authored room volume used for minimap/portal metadata. */
+export interface MapRoom {
+  id: string;
+  name: string;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+  /** Primary floor elevation for minimap/level grouping. */
+  floor: number;
+  /** Keep this room's geometry visible even when portal-culled. */
+  alwaysVisible?: boolean;
+}
+
+/** Door/window connection between two rooms. */
+export interface MapPortal {
+  id: string;
+  a: string;
+  b: string;
+  x: number;
+  y: number;
+  z: number;
+  halfWidth: number;
+  height: number;
+}
+
+export interface MinimapLabel {
+  x: number;
+  z: number;
+  text: string;
+}
+
+export interface MinimapShape {
+  kind: 'polygon' | 'polyline';
+  /** XZ points in map space. */
+  points: [number, number][];
+}
+
+export interface MinimapLevel {
+  name: string;
+  minY: number;
+  maxY: number;
+  shapes: MinimapShape[];
+  labels?: MinimapLabel[];
+}
+
+export interface MinimapData {
+  levels: MinimapLevel[];
+}
+
 export interface MapDefinition {
   id: MapId;
   name: string;
@@ -87,6 +154,14 @@ export interface MapDefinition {
   jumpPads: JumpPad[];
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   killY: number;
+  /** Map data version; defaults to 1 when omitted. */
+  version?: number;
+  /** Optional authored room volumes for minimap/portal metadata. */
+  rooms?: MapRoom[];
+  /** Optional authored room connections. */
+  portals?: MapPortal[];
+  /** Optional authored minimap floorplans. */
+  minimap?: MinimapData;
   /** Suggested sky/fx extras read by the client builder. */
   extras: {
     planet?: boolean;

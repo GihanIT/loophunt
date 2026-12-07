@@ -3425,3 +3425,109 @@ input[type="range"]::-moz-range-thumb {
     transition-duration: 0.001s !important;
   }
 }
+
+/* ---------------------------------------------------------------- minimap */
+.minimap-panel {
+  --map-accent: var(--cyan);
+  position: absolute;
+  top: 116px;
+  left: 26px;
+  width: 204px;
+  padding: 8px 8px 6px;
+  background: linear-gradient(165deg, rgba(6, 15, 22, 0.92), rgba(3, 8, 12, 0.88));
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--map-accent);
+  clip-path: var(--cut-sm);
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  z-index: 3;
+}
+.minimap-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--mono);
+  font-size: 7.5px;
+  letter-spacing: 0.16em;
+  color: var(--dim2);
+  margin-bottom: 5px;
+}
+.minimap-head b {
+  color: var(--map-accent);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+#minimap-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid rgba(120, 200, 240, 0.08);
+  background: radial-gradient(circle at 50% 45%, rgba(20, 34, 44, 0.55), rgba(2, 6, 9, 0.92));
+}
+.minimap-foot {
+  margin-top: 4px;
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.12em;
+  color: var(--dim2);
+  text-align: right;
+}
+.bigmap-overlay {
+  --map-accent: var(--cyan);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(1, 4, 7, 0.66);
+  backdrop-filter: blur(5px);
+  pointer-events: none;
+  z-index: 8;
+}
+.bigmap-panel {
+  width: min(1020px, 92vw);
+  padding: 16px 18px 12px;
+  background: linear-gradient(165deg, rgba(6, 15, 22, 0.96), rgba(2, 6, 9, 0.95));
+  border: 1px solid rgba(120, 200, 240, 0.18);
+  border-top: 2px solid var(--map-accent);
+  clip-path: var(--cut-md, var(--cut-sm));
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
+}
+.bigmap-panel header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.bigmap-panel h2 {
+  margin: 2px 0 0;
+  font-size: 20px;
+  letter-spacing: 0.06em;
+  color: #f2feff;
+}
+.bigmap-hint {
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.16em;
+  color: var(--dim2);
+}
+#bigmap-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid rgba(120, 200, 240, 0.1);
+}
+.bigmap-panel footer {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.16em;
+  color: var(--dim2);
+  text-align: center;
+}
+.hud.is-paused .minimap-panel,
+.hud.is-results .minimap-panel {
+  display: none;
+}
+@media (max-height: 720px) {
+  .minimap-panel { top: 104px; width: 176px; }
+}

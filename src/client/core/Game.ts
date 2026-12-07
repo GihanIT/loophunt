@@ -6,6 +6,7 @@ import {
   clamp,
 } from '@shared/constants';
 import { GRENADE, SCAN, WEAPONS, WEAPON_LIST, weaponBySlot, type WeaponId } from '@shared/config/weapons';
+import { parseFeatureFlags, type FeatureFlags } from '@shared/config/features';
 import { getMap, getMapColliders } from '@shared/maps';
 import type { MapDefinition } from '@shared/maps/types';
 import { loopPoseAt } from '@shared/temporal/loopMath';
@@ -41,6 +42,7 @@ import { Renderer } from './Renderer';
 import { AudioManager, type SoundName } from './AudioManager';
 import { InputManager } from './InputManager';
 import { UIManager } from '../ui/UIManager';
+import { Minimap } from '../ui/Minimap';
 import type { HudPlayer, HudView } from '../ui/HUD';
 import type { MenuCallbacks } from '../ui/MenuUI';
 import type { HudCallbacks } from '../ui/HUD';
@@ -113,11 +115,13 @@ function createLocalWeapons(): Record<WeaponId, LocalWeaponState> {
 export class Game {
   private readonly canvas: HTMLCanvasElement;
   private readonly settings: SettingsStore;
+  private readonly features: FeatureFlags;
   private readonly audio = new AudioManager();
   private readonly renderer: Renderer;
   private readonly net = new NetworkClient();
   private readonly input: InputManager;
   private readonly ui: UIManager;
+  private readonly minimap: Minimap;
   private readonly menuScene: MenuScene;
   private readonly player = new PlayerController();
   private readonly viewModel = new ViewModel();
@@ -175,6 +179,7 @@ export class Game {
   private connecting = false;
   private pendingJoin = false;
   private lastMenuPingAt = 0;
+  private lastHudUpdateAt = 0;
   private lastQuality: string;
   private booted = false;
   private lastFrame = performance.now();
@@ -187,6 +192,7 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.canvas = canvas;
     this.settings = new SettingsStore();
+    this.features = parseFeatureFlags(typeof window !== 'undefined' ? window.location.search : '');
     this.audio.applySettings(this.settings.value);
     this.renderer = new Renderer(canvas, this.settings.value);
     this.camera = this.renderer.camera;
@@ -231,6 +237,7 @@ export class Game {
       onUiSound: (kind) => this.uiSound(kind),
     };
     this.ui = new UIManager(uiRoot, this.settings, menuCallbacks, hudCallbacks);
+    this.minimap = new Minimap(this.ui.hud.root);
 
     this.input = new InputManager(canvas);
     this.input.onFirstGesture = () => this.unlockAudio();
@@ -417,6 +424,7 @@ export class Game {
     this.ui.hud.showScoreboard(false);
     this.ui.hud.showLockOverlay(false);
     this.ui.hud.hide();
+    this.minimap.hide();
     this.ui.menu.show();
     this.ui.menu.showMenu();
     this.ui.menu.setConnection(this.net.connected ? 'online' : 'offline', this.net.rtt);
@@ -456,6 +464,7 @@ export class Game {
     this.ui.hud.showScoreboard(false);
     this.ui.hud.showLockOverlay(false);
     this.ui.hud.hide();
+    this.minimap.hide();
     this.ui.menu.show();
     this.ui.menu.showLobby(msg, this.myId);
     this.ui.menu.setConnection('online', this.net.rtt);
@@ -487,8 +496,8 @@ export class Game {
         return;
       }
       // Host migration / roster update during a match.
-      this.ghosts?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color })));
-      this.avatars?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color })));
+      this.ghosts?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
+      this.avatars?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
       if (this.mode === 'results' && this.results) {
         this.ui.hud.showResults(this.results, this.myId, this.isHost, this.roomCode);
       }
@@ -558,6 +567,7 @@ export class Game {
     this.ui.hud.showScoreboard(false);
     this.ui.hud.resetForMatch();
     this.ui.hud.setMap(this.mapDef.name, this.roomCode);
+    this.minimap.setMap(this.mapDef);
     this.ui.hud.show();
     this.ui.hud.showLockOverlay(true, 'CLICK TO ENGAGE');
     this.ui.menu.markInviteUsed();
@@ -586,6 +596,7 @@ export class Game {
     this.ui.hud.setPaused(false);
     this.ui.hud.showScoreboard(false);
     this.ui.hud.showResults(msg, this.myId, this.isHost, this.roomCode);
+    this.minimap.hide();
     this.audio.play(msg.winnerId === this.myId ? 'victory' : 'defeat', { volume: 0.8 });
     if (!wasGame) {
       // Results can arrive right after reconnection; keep it simple.
@@ -619,10 +630,10 @@ export class Game {
     this.effects = new Effects(this.scene, this.renderer.profile);
     this.ghosts = new GhostController(this.scene, this.renderer.profile);
     this.ghosts.setSelf(this.myId);
-    this.ghosts.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color })));
-    this.avatars = new LiveAvatars(this.scene);
+    this.ghosts.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
+    this.avatars = new LiveAvatars(this.scene, this.renderer.profile.cheapMaterials);
     this.avatars.setSelf(this.myId);
-    this.avatars.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color })));
+    this.avatars.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
     this.player.setMap(this.mapDef, this.colliders);
   }
 
@@ -828,6 +839,11 @@ export class Game {
     for (const h of msg.hits) this.ghosts?.flashHit(h.targetId);
     const seg = msg.segments[0];
     if (seg) {
+      this.effects?.muzzleFlash(
+        new THREE.Vector3(seg.ax, seg.ay, seg.az),
+        WEAPONS[msg.weapon].glow,
+        12,
+      );
       this.audio.play(msg.weapon as SoundName, {
         pos: { x: seg.ax, y: seg.ay, z: seg.az },
         volume: 0.8,
@@ -1309,6 +1325,13 @@ export class Game {
     this.bloom = Math.min(cfg.maxBloomDeg, this.bloom + cfg.bloomPerShotDeg);
 
     const muzzle = this.viewModel.getMuzzleWorld(this.camera, this.tmpVec2).clone();
+    this.effects?.muzzleFlash(muzzle, cfg.glow, this.currentWeapon === 'shotgun' ? 26 : 16);
+    this.effects?.shell(
+      muzzle,
+      this.tmpRight,
+      this.currentWeapon === 'shotgun' ? 1.2 : 0.8,
+    );
+    this.effects?.smokePuff(muzzle, this.currentWeapon === 'shotgun' ? 0.42 : 0.26);
     for (const dir of dirVecs) {
       const result = this.predictShot(origin, dir, cfg.range);
       if (this.effects) {
@@ -1391,6 +1414,7 @@ export class Game {
     if (this.mode !== 'game') return;
     this.paused = true;
     this.scoreboardHeld = false;
+    this.minimap.closeFullMap();
     this.cancelRailCharge();
     this.ui.hud.showScoreboard(false);
     this.ui.hud.setPaused(true);
@@ -1524,7 +1548,17 @@ export class Game {
       this.ui.hud.showScoreboard(wantScoreboard, this.buildHudView());
     }
 
-    this.ui.hud.update(this.buildHudView());
+    if (this.mode === 'game' && !this.paused && this.input.wasPressed('KeyM')) {
+      this.minimap.toggleFullMap();
+      this.uiSound('click');
+    }
+
+    // HUD DOM writes are throttled to ~20 Hz; combat/event feedback still uses
+    // direct HUD calls, so hit markers and notices remain immediate.
+    if (nowMs - this.lastHudUpdateAt >= 50) {
+      this.lastHudUpdateAt = nowMs;
+      this.ui.hud.update(this.buildHudView());
+    }
     this.audio.updateListener(this.camera);
   }
 
@@ -1541,12 +1575,28 @@ export class Game {
       for (const t of this.playerTuples.values()) {
         views.push({ id: t[0], x: t[1], y: t[2], z: t[3], yaw: t[4], status: t[8], flags: t[6] });
       }
-      this.avatars.update(dt, views, this.myId);
+      this.avatars.update(dt, views, this.myId, this.camera.position);
     }
     if (this.mapBuilder) {
-      this.mapBuilder.update(dt, performance.now(), this.snapshot?.beacons ?? null);
+      this.mapBuilder.update(dt, performance.now(), this.snapshot?.beacons ?? null, this.camera.position);
     }
     if (this.effects) this.effects.update(dt, performance.now());
+
+    const serverNow = this.net.serverNow();
+    const selfLoop = this.selfTuple?.[9] ? this.loops.get(this.selfTuple[9]) : null;
+    const echoPose = selfLoop ? loopPoseAt(selfLoop, serverNow) : null;
+    this.minimap.update({
+      serverNow,
+      player: {
+        x: this.player.pos.x,
+        y: this.player.pos.y,
+        z: this.player.pos.z,
+        yaw: this.player.yaw,
+      },
+      anchor: this.snapshot?.anchor ?? null,
+      ownerEcho: echoPose ? { x: echoPose.x, y: echoPose.y, z: echoPose.z } : null,
+      color: this.settings.value.color,
+    });
 
     const cfg = WEAPONS[this.currentWeapon];
     const lw = this.localWeapons[this.currentWeapon];
@@ -1679,6 +1729,7 @@ export class Game {
         results: this.results !== null,
         inspectMode: this.inspectMode,
         settingsOpen: this.ui.menu.settingsOpen,
+        features: this.features,
       }),
       autoWalkTo: async (x: number, y: number, z: number): Promise<void> => {
         if (this.mode !== 'game' || this.matchPhase !== 'active') return;
@@ -1814,15 +1865,11 @@ export class Game {
         this.player.applyCamera(this.camera);
       },
       getRenderInfo: () => ({
-        fps: Math.round(this.renderer.fps),
-        calls: this.renderer.renderer.info.render.calls,
-        triangles: this.renderer.renderer.info.render.triangles,
-        pixelRatio: this.renderer.renderer.getPixelRatio(),
-        resolution: this.renderer.resolutionNow,
+        ...this.renderer.getStats(this.scene),
         width: window.innerWidth,
         height: window.innerHeight,
-        quality: this.renderer.quality,
       }),
+      resetFrameStats: (): void => this.renderer.resetFrameStats(),
       requestLock: (): void => this.requestLock(),
       setBloom: (v: boolean): void => {
         this.renderer.setBloomEnabled(v);

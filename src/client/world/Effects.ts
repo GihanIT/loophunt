@@ -54,6 +54,24 @@ interface GrenadeFx {
   id: number;
 }
 
+interface ShellFx {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  spin: number;
+}
+
+interface SmokeFx {
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+}
+
 const UP = new THREE.Vector3(0, 0, 1);
 
 export class Effects {
@@ -75,6 +93,14 @@ export class Effects {
   private maxParticles: number;
   private grenades = new Map<number, GrenadeFx>();
   private eventLights: { light: THREE.PointLight; life: number; maxLife: number; intensity: number }[] = [];
+  private shells: ShellFx[] = [];
+  private smoke: SmokeFx[] = [];
+  private muzzleLight: THREE.PointLight;
+  private muzzleLife = 0;
+  private muzzleMaxLife = 0.1;
+  private muzzleIntensity = 0;
+  private shellGeo: THREE.BoxGeometry;
+  private shellMat: THREE.MeshStandardMaterial;
   private grenadeMat: THREE.MeshStandardMaterial;
   private grenadeCoreMat: THREE.MeshBasicMaterial;
   private grenadeGeo: THREE.SphereGeometry;
@@ -211,6 +237,41 @@ export class Effects {
     );
     this.grenadeGeo = this.track(new THREE.SphereGeometry(0.17, 12, 10));
     this.grenadeCoreGeo = this.track(new THREE.SphereGeometry(0.09, 10, 8));
+
+    this.shellGeo = this.track(new THREE.BoxGeometry(0.028, 0.028, 0.075));
+    this.shellMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0xb88945, metalness: 0.8, roughness: 0.35 }),
+    );
+    for (let i = 0; i < 20; i++) {
+      const mesh = new THREE.Mesh(this.shellGeo, this.shellMat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      scene.add(mesh);
+      this.shells.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.9, spin: 0 });
+    }
+
+    for (let i = 0; i < 14; i++) {
+      const mat = this.track(
+        new THREE.SpriteMaterial({
+          map: this.glow,
+          color: 0x7f8a92,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+          toneMapped: false,
+        }),
+      );
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      sprite.frustumCulled = false;
+      scene.add(sprite);
+      this.smoke.push({ sprite, mat, life: 0, maxLife: 0.7, baseScale: 0.25 });
+    }
+
+    this.muzzleLight = new THREE.PointLight(0xffffff, 0, 14, 1.8);
+    this.muzzleLight.position.set(0, 0, 0);
+    scene.add(this.muzzleLight);
   }
 
   private track<T extends { dispose: () => void }>(o: T): T {
@@ -239,6 +300,46 @@ export class Effects {
 
   beam(from: THREE.Vector3, to: THREE.Vector3, color: number, width = 0.12, life = 0.22): void {
     this.tracer(from, to, color, width, life);
+  }
+
+  /** A fixed pooled world light avoids shader recompiles from adding/removing lights. */
+  muzzleFlash(pos: THREE.Vector3, color: number, intensity = 18): void {
+    this.muzzleLight.position.copy(pos);
+    this.muzzleLight.color.setHex(color);
+    this.muzzleLife = 0.085;
+    this.muzzleMaxLife = 0.085;
+    this.muzzleIntensity = intensity;
+    this.muzzleLight.intensity = intensity;
+  }
+
+  /** A short-lived translucent smoke puff at the muzzle. */
+  smokePuff(pos: THREE.Vector3, scale = 0.28): void {
+    const puff = this.smoke.find((s) => s.life <= 0);
+    if (!puff) return;
+    puff.life = 0.7;
+    puff.maxLife = 0.7;
+    puff.baseScale = scale;
+    puff.mat.opacity = 0.22;
+    puff.sprite.position.copy(pos);
+    puff.sprite.position.y += 0.02;
+    puff.sprite.scale.setScalar(scale);
+    puff.sprite.visible = true;
+    puff.sprite.material.rotation = Math.random() * Math.PI * 2;
+  }
+
+  /** Eject a brass casing from a shot. */
+  shell(pos: THREE.Vector3, dir: THREE.Vector3, up = 0.7): void {
+    const shell = this.shells.find((s) => s.life <= 0);
+    if (!shell) return;
+    shell.life = 0.9;
+    shell.maxLife = 0.9;
+    shell.mesh.position.copy(pos);
+    shell.vx = dir.x * 2.2 + (Math.random() - 0.5) * 1.2;
+    shell.vy = up + Math.random() * 1.4;
+    shell.vz = dir.z * 2.2 + (Math.random() - 0.5) * 1.2;
+    shell.spin = (Math.random() - 0.5) * 22;
+    shell.mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+    shell.mesh.visible = true;
   }
 
   // ------------------------------------------------------------------ sprite
@@ -545,6 +646,42 @@ export class Effects {
       }
     }
 
+    if (this.muzzleLife > 0) {
+      this.muzzleLife = Math.max(0, this.muzzleLife - dt);
+      const k = this.muzzleLife / this.muzzleMaxLife;
+      this.muzzleLight.intensity = this.muzzleIntensity * k * k;
+    } else {
+      this.muzzleLight.intensity = 0;
+    }
+
+    for (const shell of this.shells) {
+      if (shell.life <= 0) continue;
+      shell.life -= dt;
+      shell.vy -= 12 * dt;
+      shell.mesh.position.x += shell.vx * dt;
+      shell.mesh.position.y += shell.vy * dt;
+      shell.mesh.position.z += shell.vz * dt;
+      shell.mesh.rotation.x += shell.spin * dt;
+      shell.mesh.rotation.z += shell.spin * 0.7 * dt;
+      if (shell.mesh.position.y < 0.04) {
+        shell.mesh.position.y = 0.04;
+        shell.vy = Math.abs(shell.vy) * 0.25;
+        shell.vx *= 0.5;
+        shell.vz *= 0.5;
+      }
+      if (shell.life <= 0) shell.mesh.visible = false;
+    }
+
+    for (const puff of this.smoke) {
+      if (puff.life <= 0) continue;
+      puff.life -= dt;
+      const k = Math.max(0, puff.life / puff.maxLife);
+      puff.mat.opacity = k * 0.22;
+      puff.sprite.position.y += dt * 0.18;
+      puff.sprite.scale.setScalar(puff.baseScale * (1 + (1 - k) * 2.2));
+      if (puff.life <= 0) puff.sprite.visible = false;
+    }
+
     // particles
     let write = 0;
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -597,6 +734,12 @@ export class Effects {
       ev.light.dispose();
     }
     this.eventLights = [];
+    for (const shell of this.shells) this.scene.remove(shell.mesh);
+    this.shells = [];
+    for (const puff of this.smoke) this.scene.remove(puff.sprite);
+    this.smoke = [];
+    this.scene.remove(this.muzzleLight);
+    this.muzzleLight.dispose();
     this.clearGrenades();
     for (const d of this.disposables) {
       try {

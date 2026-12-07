@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { STATUS, lerpAngle } from '@shared/constants';
+import type { WeaponId } from '@shared/config/weapons';
 import { PilotModel, createPilotGeometry, disposePilotGeometry, type PilotGeometry } from './PilotModel';
 
 export interface AvatarView {
@@ -16,11 +17,13 @@ export interface AvatarRosterEntry {
   id: string;
   name: string;
   color: string;
+  loadout?: WeaponId;
 }
 
 interface AvatarEntry {
   id: string;
   color: string;
+  loadout?: WeaponId;
   group: THREE.Group;
   model: PilotModel;
   targetX: number;
@@ -45,9 +48,11 @@ export class LiveAvatars {
   private entries = new Map<string, AvatarEntry>();
   private geo: PilotGeometry = createPilotGeometry();
   private debugVisible = true;
+  private cheap = false;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, cheap = false) {
     this.scene = scene;
+    this.cheap = cheap;
   }
 
   setRoster(roster: AvatarRosterEntry[]): void {
@@ -55,9 +60,14 @@ export class LiveAvatars {
     for (const r of roster) this.roster.set(r.id, r);
     for (const [id, entry] of this.entries) {
       const next = this.roster.get(id);
-      if (next && next.color !== entry.color) {
+      if (!next) continue;
+      if (next.color !== entry.color) {
         entry.color = next.color;
         entry.model.setColor(next.color);
+      }
+      if (next.loadout !== entry.loadout) {
+        entry.loadout = next.loadout;
+        entry.model.setWeapon(next.loadout ?? null);
       }
     }
   }
@@ -70,13 +80,15 @@ export class LiveAvatars {
     const roster = this.roster.get(id);
     const color = roster?.color ?? '#9adfff';
     const group = new THREE.Group();
-    const model = new PilotModel(this.geo, color);
+    const model = new PilotModel(this.geo, color, this.cheap);
+    model.setWeapon(roster?.loadout ?? null);
     group.add(model.group);
     group.visible = false;
     this.scene.add(group);
     return {
       id,
       color,
+      loadout: roster?.loadout,
       group,
       model,
       targetX: 0,
@@ -92,7 +104,7 @@ export class LiveAvatars {
     };
   }
 
-  update(dt: number, views: AvatarView[], selfId: string): void {
+  update(dt: number, views: AvatarView[], selfId: string, cameraPos?: THREE.Vector3): void {
     const seen = new Set<string>();
     for (const view of views) {
       if (view.id === selfId) continue;
@@ -106,6 +118,10 @@ export class LiveAvatars {
       if (roster && roster.color !== entry.color) {
         entry.color = roster.color;
         entry.model.setColor(roster.color);
+      }
+      if (roster && roster.loadout !== entry.loadout) {
+        entry.loadout = roster.loadout;
+        entry.model.setWeapon(roster.loadout ?? null);
       }
 
       entry.targetX = view.x;
@@ -143,6 +159,10 @@ export class LiveAvatars {
       entry.group.position.set(entry.renderX, entry.renderY, entry.renderZ);
       entry.group.rotation.y = entry.renderYaw;
       entry.model.animate(dt, entry.speed, view.flags);
+      if (cameraPos) {
+        const distance = cameraPos.distanceTo(entry.group.position);
+        entry.model.setLod(distance > 48 ? 2 : distance > 22 ? 1 : 0);
+      }
       if (!this.debugVisible) entry.group.visible = false;
     }
 
