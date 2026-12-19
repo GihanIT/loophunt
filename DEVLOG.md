@@ -419,3 +419,65 @@ Optional polish (visual pass on Foundry/Cryo lighting, assist feed, reconnect), 
 ## Next milestone
 
 Optional production-hardening pass: gate the debug API in production builds, add reconnect/session recovery, add isolated tests for lethal backlash and the 3-lock win, time a full 5-minute anchor match, and do another performance/lighting pass.
+
+---
+
+# Stage 2 — M3 and M4 (2026-12-11)
+
+## M3 — Minimap/HUD completion
+
+Implemented after explicit user approval:
+
+- `PageUp`/`PageDown` floor browsing with a 6 s manual window, auto-follow, `MANUAL`/▲/▼ indicators and tactical-map column highlight.
+- Derived floor links: stair clusters from authored `grating` stair geometry, jump-pad links from launch apex, cross-floor portal links from room floors. Ladder/pad/door glyphs on the small map; dashed inter-level connectors on the tactical map.
+- Anchor Sync anchor marker with contested ring; Classic active beacon diamonds with owner-claim fill.
+- Tactical map five-entry legend and responsive canvas sizing (fits 1280×720 and 1920×1080).
+- Minimap size (168/204/248 px), visibility toggle and default/high-contrast/colourblind-safe palettes, applied live from a new `HUD & MINIMAP` settings section.
+- Team-ready `team`/`allies` hooks exist but are never populated in V1 FFA; no enemy data is passed to the minimap.
+- New `src/client/ui/minimapMath.ts` + unit tests and `scripts/browser-m3.ts` (`qa:m3`).
+
+Tests performed and actual results:
+
+| Test | Result |
+| --- | --- |
+| `npm run typecheck` | Clean |
+| `npm test` | **69/69 passing**; asset manifest valid |
+| `npm run build` | 910.74 kB JS / 236.52 kB gzip; 62.43 kB CSS |
+| `npm run qa:m3` | **PASS**, 0 console errors (Classic objectives, floor switching, legend, 720p/1080p fit, settings) |
+| `npm run qa:m1`, `npm run qa:m2` | **PASS** (all seven maps) |
+| Browser quickplay, production | **PASS**, 0 console errors |
+| Foundry 1080p Intel UHD Low | **60.00 avg / 58.1 1% low / 0.75 scale**; Medium 54.04 / High 52.31 |
+
+## M4 — Host-leave room close and version handshake
+
+Implemented after explicit user approval:
+
+- Removed in-server host migration. `Room.closeRoom()` sends `roomClosed` to remaining pilots, detaches them, clears host/readiness state, stops the timer and removes the room. Explicit leave, disconnect and terminated sockets use the same path.
+- Client returns to the menu with the close reason, keeps its WebSocket/session and can create/join immediately.
+- `hello` now carries `protocol` (`PROTOCOL_VERSION = 2`) and a map-content hash; stale clients get `VERSION_MISMATCH` and are disconnected. `/api/info` exposes both values.
+- New `src/shared/config/version.ts`, `scripts/server-rooms.ts` and `scripts/browser-m4.ts`; `scripts/server-10p.ts` now verifies room close instead of migration.
+- Test-only hardening in `scripts/server-combat.ts`: firing spots inside geometry are rejected and railgun/grenade checks retry, removing pre-existing teleport-path flakes.
+
+Tests performed and actual results:
+
+| Test | Result |
+| --- | --- |
+| `npm run typecheck` | Clean |
+| `npm test` | **69/69 passing**; asset manifest valid |
+| `npm run build` | 911.28 kB JS / 236.76 kB gzip; 62.43 kB CSS |
+| Full `npm run qa:server` | **PASS** — smoke, scenarios, combat, beacon, Anchor Sync, 10-player, room lifecycle |
+| `scripts/server-rooms.ts` | **PASS** — simultaneous rooms on different maps, disjoint snapshots, host-close isolation, other room continues, closed-code rejection, stale handshake rejection |
+| `npm run qa:m4` | **PASS** — lobby and in-match host leave return the guest to the menu with `ROOM CLOSED`; guest stays connected and reopens a room |
+| `npm run qa:m1`, `npm run qa:m3`, quickplay | **PASS**, 0 console errors |
+| `npm run qa:production` | **PASS**, 0 console errors |
+
+Remaining after M3/M4:
+
+- M2 visual sign-off and user review of M3/M4 are still pending.
+- Source, QA scripts and documentation remain uncommitted; the user manages Git.
+- M5 optimization/soak and M6 polish/docs have not started.
+- No reconnect, teams, bots or spectators.
+
+## Next milestone
+
+M5 — optimization and soak, only after explicit user approval. Candidate work: portal occlusion, broader spatial-hash adoption, profile matrix, texture/download budget, 10-player and multi-room soak, and fixing any measured regressions.

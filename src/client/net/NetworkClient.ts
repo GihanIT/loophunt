@@ -1,4 +1,5 @@
 import type { WeaponId } from '@shared/config/weapons';
+import { helloMessage } from '@shared/config/version';
 import type { ClientMessage, ServerMessage } from '@shared/types';
 
 export interface NetworkProfile {
@@ -58,14 +59,7 @@ export class NetworkClient {
       }, 10_000);
 
       ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'hello',
-            name: profile.name,
-            color: profile.color,
-            loadout: profile.loadout,
-          } satisfies ClientMessage),
-        );
+        ws.send(JSON.stringify(helloMessage(profile.name, profile.color, profile.loadout) satisfies ClientMessage));
       };
       ws.onmessage = (ev) => {
         let msg: ServerMessage;
@@ -101,6 +95,15 @@ export class NetworkClient {
   }
 
   private handleMessage(msg: ServerMessage): void {
+    if (msg.type === 'error' && msg.code === 'VERSION_MISMATCH') {
+      this.failConnect(new Error(msg.message));
+      try {
+        this.ws?.close();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
     if (msg.type === 'helloOk') {
       this.playerId = msg.id;
       this.connected = true;

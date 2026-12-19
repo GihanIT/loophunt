@@ -1604,6 +1604,68 @@ kbd {
     linear-gradient(75deg, transparent 55%, rgba(140, 220, 255, 0.12) 56%, transparent 58%),
     repeating-linear-gradient(0deg, transparent 0 22px, rgba(140, 220, 255, 0.06) 22px 23px);
 }
+.art-bazaar {
+  background:
+    radial-gradient(circle at 24% 30%, rgba(255, 79, 208, 0.42), transparent 34%),
+    radial-gradient(circle at 78% 66%, rgba(55, 240, 255, 0.32), transparent 38%),
+    linear-gradient(170deg, #160a1a, #0a0712 55%, #2a0b26);
+}
+.art-bazaar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 18px, rgba(255, 79, 208, 0.2) 18px 20px, transparent 20px 44px),
+    repeating-linear-gradient(0deg, transparent 0 16px, rgba(55, 240, 255, 0.12) 16px 17px),
+    linear-gradient(180deg, transparent 60%, rgba(5, 3, 10, 0.8) 60%);
+}
+.art-hades {
+  background:
+    radial-gradient(circle at 50% 30%, rgba(255, 122, 58, 0.55), transparent 42%),
+    radial-gradient(circle at 50% 80%, rgba(255, 59, 47, 0.3), transparent 46%),
+    linear-gradient(180deg, #120806, #0a0403 60%, #341004);
+}
+.art-hades::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 30px, rgba(255, 122, 58, 0.16) 30px 32px, transparent 32px 60px),
+    radial-gradient(circle at 50% 55%, transparent 0 18px, rgba(255, 165, 58, 0.4) 19px 21px, transparent 22px 30px, rgba(255, 59, 47, 0.28) 31px 33px, transparent 34px);
+}
+.art-xeno {
+  background:
+    radial-gradient(ellipse at 40% 25%, rgba(182, 255, 90, 0.34), transparent 40%),
+    radial-gradient(ellipse at 70% 75%, rgba(160, 92, 255, 0.32), transparent 46%),
+    linear-gradient(165deg, #0d1016, #07080d 55%, #161030);
+}
+.art-xeno::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    conic-gradient(from 30deg at 45% 55%, transparent 0 14deg, rgba(182, 255, 90, 0.2) 14deg 17deg, transparent 17deg 60deg),
+    conic-gradient(from 180deg at 65% 45%, transparent 0 12deg, rgba(160, 92, 255, 0.22) 12deg 15deg, transparent 15deg 70deg),
+    repeating-linear-gradient(0deg, transparent 0 20px, rgba(182, 255, 90, 0.07) 20px 21px);
+}
+.art-iron {
+  background:
+    radial-gradient(circle at 68% 30%, rgba(90, 216, 255, 0.36), transparent 38%),
+    radial-gradient(circle at 26% 72%, rgba(255, 59, 47, 0.26), transparent 40%),
+    linear-gradient(170deg, #070d12, #04080c 58%, #0a1a24);
+}
+.art-iron::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    repeating-linear-gradient(90deg, transparent 0 24px, rgba(90, 216, 255, 0.14) 24px 26px, transparent 26px 52px),
+    linear-gradient(180deg, transparent 58%, rgba(2, 5, 10, 0.82) 58%),
+    radial-gradient(1px 1px at 22% 28%, #fff, transparent),
+    radial-gradient(1px 1px at 68% 18%, #cde4ff, transparent),
+    radial-gradient(1.5px 1.5px at 84% 56%, #fff, transparent),
+    radial-gradient(1px 1px at 42% 74%, #a8d0ff, transparent);
+}
 
 /* How to play */
 .howto-body {
@@ -3464,6 +3526,8 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid rgba(120, 200, 240, 0.08);
   background: radial-gradient(circle at 50% 45%, rgba(20, 34, 44, 0.55), rgba(2, 6, 9, 0.92));
 }
+.minimap-panel.minimap-size-small { width: 168px; }
+.minimap-panel.minimap-size-large { width: 248px; }
 .minimap-foot {
   margin-top: 4px;
   font-family: var(--mono);
@@ -3474,6 +3538,12 @@ input[type="range"]::-moz-range-thumb {
 }
 .bigmap-overlay {
   --map-accent: var(--cyan);
+  --mm-objective: #ffd166;
+  --mm-anchor: #ff9b45;
+  --mm-pad: #7fe9ff;
+  --mm-echo: #f2feff;
+  --mm-link: #b7a5ff;
+  --mm-self: #ffffff;
   position: absolute;
   inset: 0;
   display: grid;
@@ -3484,7 +3554,8 @@ input[type="range"]::-moz-range-thumb {
   z-index: 8;
 }
 .bigmap-panel {
-  width: min(1020px, 92vw);
+  width: fit-content;
+  max-width: 92vw;
   padding: 16px 18px 12px;
   background: linear-gradient(165deg, rgba(6, 15, 22, 0.96), rgba(2, 6, 9, 0.95));
   border: 1px solid rgba(120, 200, 240, 0.18);
@@ -3512,10 +3583,28 @@ input[type="range"]::-moz-range-thumb {
 }
 #bigmap-canvas {
   display: block;
-  width: 100%;
+  max-width: 100%;
   height: auto;
   border: 1px solid rgba(120, 200, 240, 0.1);
 }
+.bigmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 7px;
+  font-family: var(--mono);
+  font-size: 7px;
+  letter-spacing: 0.12em;
+  color: var(--dim2);
+}
+.bigmap-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.bigmap-legend i { display: inline-block; width: 8px; height: 8px; }
+.bigmap-legend .lg-self { background: var(--mm-self); clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%); }
+.bigmap-legend .lg-objective { background: var(--mm-objective); transform: rotate(45deg); }
+.bigmap-legend .lg-pad { background: var(--mm-pad); clip-path: polygon(50% 0, 100% 45%, 65% 45%, 65% 100%, 35% 100%, 35% 45%, 0 45%); }
+.bigmap-legend .lg-link { background: var(--mm-link); }
+.bigmap-legend .lg-echo { border: 1px dashed var(--mm-echo); border-radius: 50%; background: transparent; }
 .bigmap-panel footer {
   margin-top: 6px;
   font-family: var(--mono);
@@ -3529,5 +3618,5 @@ input[type="range"]::-moz-range-thumb {
   display: none;
 }
 @media (max-height: 720px) {
-  .minimap-panel { top: 104px; width: 176px; }
+  .minimap-panel { top: 104px; }
 }

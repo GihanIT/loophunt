@@ -3,7 +3,14 @@ import type { StatusCode } from './constants';
 
 export type { WeaponId };
 
-export type MapId = 'neon-foundry' | 'orbital-rift' | 'cryo-vault';
+export type MapId =
+  | 'neon-foundry'
+  | 'orbital-rift'
+  | 'cryo-vault'
+  | 'neon-bazaar'
+  | 'hades-deep'
+  | 'xeno-archive'
+  | 'iron-requiem';
 export type GameMode = 'anchor' | 'classic';
 
 export interface Vec3 {
@@ -390,6 +397,12 @@ export interface NoticeMessage {
   tone?: 'info' | 'warn' | 'good';
 }
 
+/** Sent to every remaining pilot when the logical host leaves and the room closes. */
+export interface RoomClosedMessage {
+  type: 'roomClosed';
+  reason: string;
+}
+
 export interface RoomMessage extends RoomState {
   type: 'room';
 }
@@ -422,6 +435,7 @@ export type ServerMessage =
   | CorrectionMessage
   | ErrorMessage
   | NoticeMessage
+  | RoomClosedMessage
   | RoomMessage
   | HelloOkMessage;
 
@@ -432,6 +446,10 @@ export interface HelloMsg {
   name: string;
   color: string;
   loadout: WeaponId;
+  /** Wire protocol version; stale clients are rejected at handshake. */
+  protocol: number;
+  /** Hash of the bundled map content (IDs + authored versions). */
+  mapVersion: string;
 }
 
 export interface SetLoadoutMsg {

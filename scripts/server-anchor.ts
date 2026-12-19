@@ -9,6 +9,7 @@
  * Run: npx tsx scripts/server-anchor.ts
  */
 import WebSocket from 'ws';
+import { helloMessage } from '../src/shared/config/version';
 import type { ServerMessage, StateMessage } from '../src/shared/types';
 
 const URL = process.env.LOOPHUNT_WS ?? 'ws://127.0.0.1:3001/ws';
@@ -29,7 +30,7 @@ function connect(name: string): Promise<Client> {
     const ws = new WebSocket(URL);
     const c: Client = { name, id: '', ws, messages: [], waiters: [], seq: 100 };
     ws.on('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', name, color: '#37f0ff', loadout: 'pulse' }));
+      ws.send(JSON.stringify(helloMessage(name, '#37f0ff', 'pulse')));
       resolve(c);
     });
     ws.on('message', (data) => {

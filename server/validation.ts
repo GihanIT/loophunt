@@ -3,8 +3,9 @@ import { WEAPONS, type WeaponId } from '../src/shared/config/weapons';
 import { PLAYER_COLORS } from '../src/shared/constants';
 import { angleBetweenDeg, normalize3 } from '../src/shared/sim/raycast';
 import type { GameMode, MapId } from '../src/shared/types';
+import { MAP_LIST } from '../src/shared/maps';
 
-const MAP_IDS: MapId[] = ['neon-foundry', 'orbital-rift', 'cryo-vault'];
+const MAP_IDS: MapId[] = MAP_LIST.map((map) => map.id);
 
 export function sanitizeName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;

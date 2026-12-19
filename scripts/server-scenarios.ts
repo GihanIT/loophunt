@@ -9,6 +9,7 @@
  * Run: npx tsx scripts/server-scenarios.ts
  */
 import WebSocket from 'ws';
+import { helloMessage } from '../src/shared/config/version';
 import { MOVE, STATUS } from '../src/shared/constants';
 import { decodeLoop } from '../src/shared/temporal/encoding';
 import { loopPoseAt } from '../src/shared/temporal/loopMath';
@@ -39,7 +40,7 @@ function connect(name: string): Promise<Client> {
     const ws = new WebSocket(URL);
     const c: Client = { name, id: '', ws, messages: [], waiters: [], seq: 100 };
     ws.on('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', name, color: '#37f0ff', loadout: 'pulse' }));
+      ws.send(JSON.stringify(helloMessage(name, '#37f0ff', 'pulse')));
       resolve(c);
     });
     ws.on('message', (data) => {
@@ -216,8 +217,8 @@ async function main(): Promise<void> {
   // Move the live bodies apart without committing; echoes remain at the shared point.
   const liveA = tuple(A, A.id);
   const liveB = tuple(B, B.id);
-  await moveTo(A, { x: liveA![1], z: liveA![3] }, { x: 5, z: 19 });
-  await moveTo(B, { x: liveB![1], z: liveB![3] }, { x: 6, z: 13 });
+  await moveTo(A, { x: liveA![1], z: liveA![3] }, { x: -7, z: 8 });
+  await moveTo(B, { x: liveB![1], z: liveB![3] }, { x: 7, z: 8 });
   await sleep(400);
 
   const aPos = tuple(A, A.id)!;

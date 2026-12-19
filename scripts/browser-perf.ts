@@ -2,15 +2,18 @@
 import { mkdirSync } from 'node:fs';
 import WebSocket from 'ws';
 import { chromium } from 'playwright';
+import { helloMessage } from '../src/shared/config/version';
+import { MAP_LIST } from '../src/shared/maps';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const MAP_ID = process.env.LOOPHUNT_MAP;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function opponent(name: string): Promise<{ ws: WebSocket; id: string; join: (code: string) => Promise<void>; ready: () => void }> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket('ws://127.0.0.1:3001/ws');
     let id = '';
-    ws.on('open', () => ws.send(JSON.stringify({ type: 'hello', name, color: '#ff5bd5', loadout: 'pulse' })));
+    ws.on('open', () => ws.send(JSON.stringify(helloMessage(name, '#ff5bd5', 'pulse'))));
     ws.on('message', (d) => {
       try {
         const m = JSON.parse(String(d));
@@ -57,6 +60,13 @@ async function main() {
   await page.waitForSelector('#boot-screen.gone', { timeout: 45_000 });
   await page.click('#btn-create');
   await page.waitForSelector('#screen-lobby:not(.hidden)');
+  if (MAP_ID) {
+    const index = MAP_LIST.findIndex((map) => map.id === MAP_ID);
+    if (index < 0) throw new Error(`unknown LOOPHUNT_MAP ${MAP_ID}`);
+    await page.locator('#lobby-maps .map-pick').nth(index).click();
+    await page.waitForTimeout(300);
+    console.log(`MAP ${MAP_ID}`);
+  }
   const code = (await page.locator('#lobby-code').textContent())!.trim();
   await opp.join(code);
   await page.waitForFunction(() => document.querySelector('#lobby-count')?.textContent === '2/10', undefined, { timeout: 20_000 });

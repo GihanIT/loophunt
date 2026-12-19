@@ -34,7 +34,15 @@ async function main(): Promise<void> {
     executablePath: CHROME,
     args: ['--no-sandbox'],
   });
-  const maps = ['neon-foundry', 'orbital-rift', 'cryo-vault'];
+  const maps = [
+    'neon-foundry',
+    'orbital-rift',
+    'cryo-vault',
+    'neon-bazaar',
+    'hades-deep',
+    'xeno-archive',
+    'iron-requiem',
+  ];
   for (let idx = 0; idx < maps.length; idx++) {
     const id = maps[idx];
     console.log(`Capturing ${id}…`);

@@ -6,6 +6,7 @@
  * Run: npx tsx scripts/server-smoke.ts
  */
 import WebSocket from 'ws';
+import { helloMessage } from '../src/shared/config/version';
 import { MOVE, SAMPLE_MS, STATUS } from '../src/shared/constants';
 import { getMap, getMapColliders } from '../src/shared/maps';
 import { decodeLoop } from '../src/shared/temporal/encoding';
@@ -30,7 +31,7 @@ function connect(name: string): Promise<Client> {
     const ws = new WebSocket(URL);
     const client: Client = { name, id: '', ws, messages: [], waiters: [], closed: false };
     ws.on('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', name, color: '#37f0ff', loadout: 'pulse' }));
+      ws.send(JSON.stringify(helloMessage(name, '#37f0ff', 'pulse')));
       resolve(client);
     });
     ws.on('message', (data) => {

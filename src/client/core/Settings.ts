@@ -2,6 +2,8 @@ import { PLAYER_COLORS } from '@shared/constants';
 import { DEFAULT_LOADOUT, WEAPONS, type WeaponId } from '@shared/config/weapons';
 
 export type Quality = 'low' | 'medium' | 'high';
+export type MinimapSizeSetting = 'small' | 'medium' | 'large';
+export type MinimapColorSetting = 'default' | 'contrast' | 'colorblind';
 
 export interface GameSettings {
   name: string;
@@ -14,6 +16,9 @@ export interface GameSettings {
   resolutionScale: number;
   autoScale: boolean;
   showFps: boolean;
+  minimapSize: MinimapSizeSetting;
+  minimapVisible: boolean;
+  minimapColors: MinimapColorSetting;
   volMaster: number;
   volWeapons: number;
   volMusic: number;
@@ -52,6 +57,9 @@ function defaults(): GameSettings {
     resolutionScale: 1,
     autoScale: true,
     showFps: false,
+    minimapSize: 'medium',
+    minimapVisible: true,
+    minimapColors: 'default',
     volMaster: 0.85,
     volWeapons: 0.8,
     volMusic: 0.3,
@@ -86,6 +94,13 @@ export class SettingsStore {
       merged.fov = clamp(Number(merged.fov) || base.fov, 70, 110);
       merged.resolutionScale = clamp(Number(merged.resolutionScale) || 1, 0.5, 1);
       merged.quality = ['low', 'medium', 'high'].includes(merged.quality) ? merged.quality : base.quality;
+      merged.minimapSize = ['small', 'medium', 'large'].includes(merged.minimapSize)
+        ? merged.minimapSize
+        : base.minimapSize;
+      merged.minimapVisible = typeof merged.minimapVisible === 'boolean' ? merged.minimapVisible : base.minimapVisible;
+      merged.minimapColors = ['default', 'contrast', 'colorblind'].includes(merged.minimapColors)
+        ? merged.minimapColors
+        : base.minimapColors;
       for (const key of ['volMaster', 'volWeapons', 'volMusic', 'volAmbient', 'volUi'] as const) {
         merged[key] = clamp(Number(merged[key] ?? base[key]), 0, 1);
       }

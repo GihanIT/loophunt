@@ -1,8 +1,10 @@
-/** 10-player room capacity + host migration + match continuity. */
+/** 10-player room capacity + room-close-on-host-leave. */
 import WebSocket from 'ws';
-import type { ServerMessage, StateMessage } from '../src/shared/types';
+import { helloMessage } from '../src/shared/config/version';
+import type { MapId, ServerMessage, StateMessage } from '../src/shared/types';
 
 const URL = 'ws://127.0.0.1:3001/ws';
+const MAP = (process.env.LOOPHUNT_MAP ?? 'neon-foundry') as MapId;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function assert(c: unknown, m: string) { if (!c) throw new Error('ASSERT: ' + m); console.log('  ✓ ' + m); }
 
@@ -13,7 +15,7 @@ function connect(name: string): Promise<C> {
     let onOpenResolve!: () => void;
     const open = new Promise<void>((res) => { onOpenResolve = res; });
     const c: C = { name, ws, id: '', messages: [], open };
-    ws.on('open', () => { ws.send(JSON.stringify({ type: 'hello', name, color: '#37f0ff', loadout: 'pulse' })); onOpenResolve(); resolve(c); });
+    ws.on('open', () => { ws.send(JSON.stringify(helloMessage(name, '#37f0ff', 'pulse'))); onOpenResolve(); resolve(c); });
     ws.on('message', (d) => {
       const m = JSON.parse(String(d));
       if (m.type === 'helloOk') c.id = m.id;
@@ -40,7 +42,7 @@ async function main() {
   await Promise.all(clients.map((c) => c.open));
   for (const c of clients) await waitFor(c, (m) => m.type === 'helloOk');
   const host = clients[0];
-  host.ws.send(JSON.stringify({ type: 'createRoom', mapId: 'neon-foundry' }));
+  host.ws.send(JSON.stringify({ type: 'createRoom', mapId: MAP }));
   const room = await waitFor<{ type: 'room'; code: string }>(host, (m) => m.type === 'room');
   for (const c of clients.slice(1)) {
     c.ws.send(JSON.stringify({ type: 'joinRoom', code: room.code }));
@@ -72,20 +74,28 @@ async function main() {
   assert(new Set(loopMsgs.map((m: any) => m.ownerId)).size === 10, 'initial loop broadcast for every pilot');
   assert(active.type === 'state', 'active state reached');
 
-  // Host disconnects; verify migration and match continuity.
-  const oldHostId = host.id;
-  clients[0].ws.close();
+  // Host disconnects; the room must close and detach the remaining pilots.
   const remaining = clients.slice(1);
-  await sleep(500);
-  const roomAfter = await waitFor<{ type: 'room'; hostId: string; players: unknown[] }>(
+  clients[0].ws.close();
+  const closed = await waitFor<{ type: 'roomClosed'; reason: string }>(
     remaining[0],
-    (m) => m.type === 'room' && m.players.length === 9 && m.hostId !== oldHostId,
+    (m) => m.type === 'roomClosed',
     5000,
   );
-  assert(roomAfter.hostId !== oldHostId, 'host migrated after disconnect');
+  assert(/ROOM CLOSED/.test(closed.reason), 'remaining pilots notified the room closed');
+  const late = await connect('LATE');
+  await waitFor(late, (m) => m.type === 'helloOk', 5000);
+  late.ws.send(JSON.stringify({ type: 'joinRoom', code: room.code }));
+  const lateErr = await waitFor<{ type: 'error'; code: string }>(late, (m) => m.type === 'error', 4000);
+  assert(lateErr.code === 'ROOM_NOT_FOUND', 'closed room code no longer joins');
+  late.ws.close();
+  await sleep(300);
+  const postCloseStates = remaining[0].messages.filter((m) => m.type === 'state').length;
   await sleep(500);
-  const live = remaining[0].messages.filter((m): m is StateMessage => m.type === 'state').sort((a, b) => b.t - a.t)[0];
-  assert(live.players.length === 9, 'match continued with 9 pilots');
+  assert(
+    remaining[0].messages.filter((m) => m.type === 'state').length === postCloseStates,
+    'room simulation stopped after host leave',
+  );
 
   for (const c of remaining) c.ws.close();
   console.log('\n10-PLAYER TEST PASS');

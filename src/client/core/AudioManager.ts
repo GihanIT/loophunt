@@ -45,7 +45,7 @@ interface PlayOpts {
   rate?: number;
 }
 
-type AmbientKind = 'foundry' | 'orbital' | 'cryo' | 'menu';
+type AmbientKind = 'foundry' | 'orbital' | 'cryo' | 'bazaar' | 'hades' | 'xeno' | 'iron' | 'menu';
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -419,8 +419,23 @@ export class AudioManager {
     gain.connect(this.ambientBus);
     this.ambientNodes.push(gain);
 
-    const baseFreq = kind === 'cryo' ? 68 : kind === 'orbital' ? 52 : kind === 'foundry' ? 44 : 60;
-    const detune = kind === 'orbital' ? 7 : 3;
+    const baseFreq =
+      kind === 'cryo'
+        ? 68
+        : kind === 'orbital'
+          ? 52
+          : kind === 'foundry'
+            ? 44
+            : kind === 'bazaar'
+              ? 74
+              : kind === 'hades'
+                ? 36
+                : kind === 'xeno'
+                  ? 58
+                  : kind === 'iron'
+                    ? 48
+                    : 60;
+    const detune = kind === 'orbital' || kind === 'xeno' ? 7 : 3;
 
     for (let i = 0; i < 2; i++) {
       const osc = ctx.createOscillator();
@@ -441,10 +456,23 @@ export class AudioManager {
       src.loop = true;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = kind === 'cryo' ? 380 : kind === 'orbital' ? 260 : 320;
+      filter.frequency.value =
+        kind === 'cryo'
+          ? 380
+          : kind === 'orbital'
+            ? 260
+            : kind === 'bazaar'
+              ? 520
+              : kind === 'hades'
+                ? 180
+                : kind === 'xeno'
+                  ? 440
+                  : kind === 'iron'
+                    ? 240
+                    : 320;
       filter.Q.value = 0.5;
       const ng = ctx.createGain();
-      ng.gain.value = kind === 'orbital' ? 0.1 : 0.075;
+      ng.gain.value = kind === 'orbital' ? 0.1 : kind === 'bazaar' ? 0.12 : 0.075;
       src.connect(filter);
       filter.connect(ng);
       ng.connect(gain);
@@ -452,14 +480,21 @@ export class AudioManager {
       this.ambientNodes.push(src, filter, ng);
     }
 
-    // Occasional distant mechanical knocks in the foundry / cryo halls.
-    if (kind === 'foundry' || kind === 'cryo') {
+    // Occasional distant mechanical knocks in the industrial halls.
+    if (kind === 'foundry' || kind === 'cryo' || kind === 'hades' || kind === 'iron') {
       const tick = () => {
         if (!this.ctx) return;
         const when = this.now() + Math.random() * 1.5;
         const osc = this.ctx.createOscillator();
         osc.type = 'triangle';
-        osc.frequency.value = kind === 'foundry' ? 140 + Math.random() * 120 : 520 + Math.random() * 300;
+        osc.frequency.value =
+          kind === 'foundry'
+            ? 140 + Math.random() * 120
+            : kind === 'hades'
+              ? 90 + Math.random() * 70
+              : kind === 'iron'
+                ? 180 + Math.random() * 140
+                : 520 + Math.random() * 300;
         const g = this.ctx.createGain();
         g.gain.setValueAtTime(0.0001, when);
         g.gain.linearRampToValueAtTime(0.012 + Math.random() * 0.02, when + 0.01);

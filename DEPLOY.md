@@ -10,7 +10,7 @@ Target setup:
 - Game server on `127.0.0.1:3001`, not publicly exposed
 - nginx terminates TLS and proxies HTTP + WebSocket traffic
 
-**Important:** the current working tree is not committed. A `git clone` from GitHub will not include this build until the current work is committed and pushed, or copied to the VPS directly. See [Transfer the code](#1-transfer-the-code).
+**Important:** this build is committed as `bd336ea` on branch `v2` and pushed to `origin/v2`. The default branch `main` is still at `37c57a5` (Phase 2 only), so clone or check out **`v2`** explicitly (or copy the working tree directly). See [Transfer the code](#1-transfer-the-code).
 
 ---
 
@@ -47,23 +47,21 @@ The two values must match.
 
 ### Option A — Git (recommended for updates)
 
-The current code is uncommitted. On your Windows machine, from `E:\Projects\GitHub\loophunt`:
+The current code is committed on branch `v2` and pushed to `origin/v2`. On your Windows machine, from `E:\Projects\GitHub\loophunt`:
 
 ```powershell
 git status
-git add .
-git commit -m "Deploy LOOP HUNT"
-git push origin main
+git push origin v2
 ```
 
-Then on the VPS:
+Then on the VPS, clone branch `v2`:
 
 ```bash
 sudo apt update
 sudo apt install -y git curl nginx certbot python3-certbot-nginx ufw
 
 sudo mkdir -p /var/www
-sudo git clone https://github.com/GihanIT/loophunt.git /var/www/loophunt
+sudo git clone -b v2 https://github.com/GihanIT/loophunt.git /var/www/loophunt
 sudo chown -R "$USER":"$USER" /var/www/loophunt
 cd /var/www/loophunt
 ```

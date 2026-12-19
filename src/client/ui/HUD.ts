@@ -86,16 +86,23 @@ const TEMPLATE = `
   <div class="minimap-panel hidden" id="minimap-panel">
     <div class="minimap-head"><span>LOCAL MAP</span><b id="minimap-level">GROUND</b></div>
     <canvas id="minimap-canvas"></canvas>
-    <div class="minimap-foot"><kbd>M</kbd> TACTICAL MAP</div>
+    <div class="minimap-foot"><kbd>M</kbd> TACTICAL · <kbd>PGUP/DN</kbd> FLOOR</div>
   </div>
 
   <div class="bigmap-overlay hidden" id="bigmap-overlay">
     <div class="bigmap-panel">
       <header>
         <div><div class="eyebrow">TACTICAL OVERLAY</div><h2 id="bigmap-title">FOUNDRY ZERO</h2></div>
-        <div class="bigmap-hint"><kbd>M</kbd> CLOSE</div>
+        <div class="bigmap-hint"><kbd>M</kbd> CLOSE · <kbd>PGUP/DN</kbd> FLOOR</div>
       </header>
       <canvas id="bigmap-canvas"></canvas>
+      <div class="bigmap-legend" aria-label="Tactical map legend">
+        <span><i class="lg-self"></i>YOU</span>
+        <span><i class="lg-objective"></i>OBJECTIVE</span>
+        <span><i class="lg-pad"></i>JUMP PAD</span>
+        <span><i class="lg-link"></i>FLOOR LINK</span>
+        <span><i class="lg-echo"></i>OWN ECHO</span>
+      </div>
       <footer>NO ENEMY TELEMETRY · OWN ECHO + ACTIVE OBJECTIVE</footer>
     </div>
   </div>

@@ -309,6 +309,11 @@ export class Game {
     const prevQuality = this.renderer.quality;
     this.renderer.applySettings(this.settings.value);
     this.audio.applySettings(this.settings.value);
+    this.minimap.setOptions({
+      size: this.settings.value.minimapSize,
+      visible: this.settings.value.minimapVisible,
+      colors: this.settings.value.minimapColors,
+    });
     if (prevQuality !== this.renderer.quality) {
       // Shadow/particle-profile changes take effect on the next match; rebuilding
       // the world mid-match causes hitches and does not change gameplay.
@@ -495,7 +500,7 @@ export class Game {
         this.enterLobbyFromRoom(msg);
         return;
       }
-      // Host migration / roster update during a match.
+      // Roster update during a match.
       this.ghosts?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
       this.avatars?.setRoster([...this.roster.values()].map((r) => ({ id: r.id, name: r.name, color: r.color, loadout: r.loadout })));
       if (this.mode === 'results' && this.results) {
@@ -741,6 +746,12 @@ export class Game {
       case 'notice':
         this.handleNotice(msg);
         break;
+      case 'roomClosed': {
+        const inRoom = this.mode === 'lobby' || this.mode === 'game' || this.mode === 'results';
+        if (inRoom) this.returnToMenu();
+        if (inRoom) this.ui.menu.showToast(msg.reason, 'warn');
+        break;
+      }
       default:
         break;
     }
@@ -1552,6 +1563,14 @@ export class Game {
       this.minimap.toggleFullMap();
       this.uiSound('click');
     }
+    if (this.mode === 'game' && !this.paused && this.input.wasPressed('PageUp')) {
+      this.minimap.cycleFloor(1);
+      this.uiSound('click');
+    }
+    if (this.mode === 'game' && !this.paused && this.input.wasPressed('PageDown')) {
+      this.minimap.cycleFloor(-1);
+      this.uiSound('click');
+    }
 
     // HUD DOM writes are throttled to ~20 Hz; combat/event feedback still uses
     // direct HUD calls, so hit markers and notices remain immediate.
@@ -1594,8 +1613,12 @@ export class Game {
         yaw: this.player.yaw,
       },
       anchor: this.snapshot?.anchor ?? null,
+      beacons: this.snapshot?.beacons ?? [],
+      mode: this.snapshot?.mode ?? 'anchor',
       ownerEcho: echoPose ? { x: echoPose.x, y: echoPose.y, z: echoPose.z } : null,
       color: this.settings.value.color,
+      // Team-ready hook; V1 is free-for-all and never passes ally/enemy data.
+      team: null,
     });
 
     const cfg = WEAPONS[this.currentWeapon];

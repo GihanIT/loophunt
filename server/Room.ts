@@ -152,18 +152,15 @@ export class Room {
     for (const key of [...this.paradoxPairs.keys()]) {
       if (key.includes(s.id)) this.paradoxPairs.delete(key);
     }
+    if (wasHost) {
+      // Approved M4 behavior: a room is owned by its logical host and closes
+      // when that host leaves. Remaining pilots are detached and notified.
+      this.closeRoom(`${s.name} (HOST) LEFT — ROOM CLOSED`);
+      return;
+    }
     if (this.sessions.size === 0) {
       this.dispose();
       return;
-    }
-    if (wasHost) {
-      const next = this.sessions.keys().next();
-      this.hostId = next.done ? '' : next.value;
-      this.broadcast({
-        type: 'notice',
-        message: 'HOST LINK TRANSFERRED',
-        tone: 'info',
-      });
     }
     if (this.phase === 'lobby') {
       this.broadcastRoom();
@@ -180,6 +177,18 @@ export class Room {
     }
     this.broadcastRoom();
     this.broadcast({ type: 'notice', message: `${s.name} DISCONNECTED`, tone: 'warn' });
+  }
+
+  /** Close the room, detach every remaining pilot, and stop the simulation. */
+  private closeRoom(reason: string): void {
+    for (const remaining of this.sessions.values()) {
+      remaining.room = null;
+      remaining.ready = false;
+      remaining.send({ type: 'roomClosed', reason });
+    }
+    this.sessions.clear();
+    this.hostId = '';
+    this.dispose();
   }
 
   private dispose(): void {

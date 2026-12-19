@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { PLAYER_COLORS } from '../src/shared/constants';
+import { MAP_CONTENT_VERSION, PROTOCOL_VERSION } from '../src/shared/config/version';
 import { MAP_LIST } from '../src/shared/maps';
 import type { ClientMessage, HelloMsg, MapId, ServerMessage } from '../src/shared/types';
 import { Room } from './Room';
@@ -117,6 +118,19 @@ export class RoomManager {
 
   private handleHello(s: Session, msg: HelloMsg): void {
     if (s.profileReady) return;
+    if (msg.protocol !== PROTOCOL_VERSION || msg.mapVersion !== MAP_CONTENT_VERSION) {
+      s.send({
+        type: 'error',
+        code: 'VERSION_MISMATCH',
+        message: 'CLIENT BUILD OUT OF DATE — RELOAD THE PAGE',
+      });
+      try {
+        s.ws.close(1008, 'version mismatch');
+      } catch {
+        /* socket already closing */
+      }
+      return;
+    }
     const name = sanitizeName(msg.name);
     if (!name) {
       s.send({ type: 'error', code: 'INVALID_NAME', message: 'CALLSIGN REQUIRED (1-16 CHARACTERS)' });

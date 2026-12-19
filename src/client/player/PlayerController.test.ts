@@ -29,7 +29,7 @@ test('jump pads launch a grounded player with the configured velocity', () => {
 test('player cannot stand up inside a low ceiling until headroom exists', () => {
   const pc = new PlayerController();
   pc.setMap(getMap('cryo-vault'), getMapColliders('cryo-vault'));
-  pc.setPosition(0, 0, 5.5, 0);
+  pc.setPosition(0, 0, 10, 0);
   const idle = { forward: false, back: false, left: false, right: false, jump: false, jumpPressed: false, crouch: true, sprint: false };
   pc.update(1 / 60, idle, 100);
   assert.equal(pc.crouching, true);

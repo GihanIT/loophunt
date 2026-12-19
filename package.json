@@ -12,15 +12,18 @@
     "start": "tsx server/index.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e": "tsx scripts/browser-smoke.ts",
-    "qa:server": "tsx scripts/server-smoke.ts && tsx scripts/server-scenarios.ts && tsx scripts/server-combat.ts && tsx scripts/server-beacon.ts && tsx scripts/server-anchor.ts && tsx scripts/server-10p.ts",
+    "qa:server": "tsx scripts/server-smoke.ts && tsx scripts/server-scenarios.ts && tsx scripts/server-combat.ts && tsx scripts/server-beacon.ts && tsx scripts/server-anchor.ts && tsx scripts/server-10p.ts && tsx scripts/server-rooms.ts",
     "qa:browser": "tsx scripts/browser-smoke.ts && tsx scripts/browser-features.ts && tsx scripts/browser-quickplay.ts && tsx scripts/browser-menu.ts && tsx scripts/browser-maps.ts",
     "qa:perf": "tsx scripts/browser-perf.ts",
     "qa:production": "tsx scripts/browser-production.ts",
     "qa:m1": "tsx scripts/browser-m1.ts",
     "qa:m1-isolate": "tsx scripts/m1-isolate.ts",
+    "qa:m2": "tsx scripts/browser-m2.ts",
+    "qa:m3": "tsx scripts/browser-m3.ts",
+    "qa:m4": "tsx scripts/browser-m4.ts",
     "assets:validate": "tsx scripts/validate-assets.ts",
     "test:assets": "npm run assets:validate",
-    "test:unit": "tsx --test src/shared/temporal/loopMath.test.ts src/shared/sim/collision.test.ts src/client/player/PlayerController.test.ts server/validation.test.ts src/shared/config/features.test.ts src/shared/assets/manifest.test.ts src/shared/maps/schema.test.ts src/shared/sim/spatialHash.test.ts src/shared/render/lod.test.ts src/shared/render/portalGraph.test.ts src/client/core/RenderBudget.test.ts"
+    "test:unit": "tsx --test src/shared/temporal/loopMath.test.ts src/shared/sim/collision.test.ts src/client/player/PlayerController.test.ts server/validation.test.ts src/shared/config/features.test.ts src/shared/assets/manifest.test.ts src/shared/maps/schema.test.ts src/shared/sim/spatialHash.test.ts src/shared/render/lod.test.ts src/shared/render/portalGraph.test.ts src/client/core/RenderBudget.test.ts src/client/ui/minimapMath.test.ts"
   },
   "repository": {
     "type": "git",

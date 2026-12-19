@@ -35,7 +35,7 @@ interface ParticleField {
   points: THREE.Points;
   positions: Float32Array;
   speeds: Float32Array;
-  kind: 'embers' | 'snow' | 'dust';
+  kind: 'embers' | 'snow' | 'dust' | 'rain' | 'spores' | 'ash';
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
 }
 
@@ -156,8 +156,12 @@ export class MapBuilder {
     this.buildJumpPads();
     this.buildParticles();
     if (this.map.id === 'neon-foundry') this.buildFoundryZeroDecor();
-    if (this.map.id === 'orbital-rift') this.buildOrbitalDecor();
-    if (this.map.id === 'cryo-vault') this.buildCryoDecor();
+    if (this.map.id === 'orbital-rift') this.buildOrbitalKeplerDecor();
+    if (this.map.id === 'cryo-vault') this.buildCryoVesperDecor();
+    if (this.map.id === 'neon-bazaar') this.buildBazaarDecor();
+    if (this.map.id === 'hades-deep') this.buildHadesDecor();
+    if (this.map.id === 'xeno-archive') this.buildXenoDecor();
+    if (this.map.id === 'iron-requiem') this.buildIronDecor();
     this.mergeStaticRoomGeometry();
   }
 
@@ -593,10 +597,16 @@ export class MapBuilder {
     const kinds: ParticleField['kind'][] = [];
     if (this.map.extras.embers) kinds.push('embers');
     if (this.map.extras.snow) kinds.push('snow');
-    if (this.map.extras.starfield) kinds.push('dust');
+    // The starfield itself is a static point cloud; skip the extra drifting
+    // dust field on the cheap profile to protect the Low frame budget.
+    if (this.map.extras.starfield && !this.profile.cheapMaterials) kinds.push('dust');
+    if (this.map.extras.rain) kinds.push('rain');
+    if (this.map.extras.spores) kinds.push('spores');
+    if (this.map.extras.ash) kinds.push('ash');
 
     for (const kind of kinds) {
-      const count = Math.floor((kind === 'snow' ? 480 : 260) * scale) + 40;
+      const count =
+        Math.floor((kind === 'snow' ? 480 : kind === 'rain' ? 520 : kind === 'ash' ? 320 : 260) * scale) + 40;
       const positions = new Float32Array(count * 3);
       const speeds = new Float32Array(count);
       for (let i = 0; i < count; i++) {
@@ -607,15 +617,26 @@ export class MapBuilder {
       }
       const geo = this.track(new THREE.BufferGeometry());
       geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      const color = kind === 'embers' ? 0xff8a3a : kind === 'snow' ? 0xd8f3ff : 0x7f9cff;
+      const color =
+        kind === 'embers'
+          ? 0xff8a3a
+          : kind === 'snow'
+            ? 0xd8f3ff
+            : kind === 'rain'
+              ? 0xa8c4e0
+              : kind === 'spores'
+                ? 0x9dffc4
+                : kind === 'ash'
+                  ? 0x9aa0a8
+                  : 0x7f9cff;
       const mat = this.track(
         new THREE.PointsMaterial({
           color,
-          size: kind === 'snow' ? 0.055 : kind === 'embers' ? 0.07 : 0.045,
+          size: kind === 'snow' ? 0.055 : kind === 'embers' ? 0.07 : kind === 'rain' ? 0.06 : 0.045,
           transparent: true,
-          opacity: kind === 'snow' ? 0.55 : 0.5,
+          opacity: kind === 'snow' ? 0.55 : kind === 'rain' ? 0.34 : kind === 'ash' ? 0.4 : 0.5,
           depthWrite: false,
-          blending: kind === 'snow' ? THREE.NormalBlending : THREE.AdditiveBlending,
+          blending: kind === 'snow' || kind === 'rain' || kind === 'ash' ? THREE.NormalBlending : THREE.AdditiveBlending,
           sizeAttenuation: true,
           toneMapped: false,
         }),
@@ -1721,6 +1742,353 @@ export class MapBuilder {
     }
   }
 
+  // ------------------------------------------------ Stage 2 map set dressing
+
+  private buildOrbitalKeplerDecor(): void {
+    const accent = new THREE.Color(this.map.theme.accent);
+    const violet = new THREE.Color(this.map.theme.accent2);
+
+    // Astrolabe rings above the observation dais.
+    const ringGeo = this.track(new THREE.TorusGeometry(6.4, 0.07, 8, 64));
+    for (let i = 0; i < 3; i++) {
+      const mat = this.track(
+        new THREE.MeshBasicMaterial({ color: i === 1 ? violet : accent, transparent: true, opacity: 0.75, toneMapped: false }),
+      );
+      const ring = new THREE.Mesh(ringGeo, mat);
+      ring.position.y = 5.8 + i * 1.1;
+      ring.rotation.x = Math.PI / 2 + (i - 1) * 0.24;
+      this.root.add(ring);
+      this.animatedRings.push({ mesh: ring, speed: (i % 2 === 0 ? 1 : -1) * (0.12 + i * 0.05), axis: 'z' });
+    }
+    this.addGlow('observation', 0, 6.6, 0, 0x8fa8ff, 12, 0.3);
+
+    this.addRails('observation', [
+      [-16, -13.5, 16, -13.5],
+      [-16, 13.5, 16, 13.5],
+    ], 4.2);
+    this.addRails('hangar', [
+      [-17, 18, -17, 42],
+      [17, 18, 17, 42],
+      [-14, 41.5, 14, 41.5],
+    ], 4.2);
+    this.addRails('maintenance', [
+      [-50, -7.5, -30, -7.5],
+      [-20, 7.5, 20, 7.5],
+    ], -4.2);
+
+    // Hull light strips and cargo deck detailing.
+    const strips: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    for (const x of [-40, -20, 20, 40]) {
+      strips.push({ x, y: 11.4, z: -43.2, w: 8, h: 0.14, d: 0.1 });
+    }
+    for (const z of [-30, 0, 30]) {
+      strips.push({ x: -58.2, y: 9.2, z, w: 0.1, h: 0.14, d: 10 });
+      strips.push({ x: 58.2, y: 9.2, z, w: 0.1, h: 0.14, d: 10 });
+    }
+    this.addMergedBoxes('structure', 'emissiveBlue', strips, 'orbital-hull-strips');
+    this.addMergedBoxes('hangar', 'warning', [
+      { x: -12, y: 0.05, z: 20, w: 14, h: 0.08, d: 0.4 },
+      { x: 12, y: 0.05, z: 20, w: 14, h: 0.08, d: 0.4 },
+    ], 'orbital-hangar-lane');
+    this.addMergedBoxes('bridge', 'trim', [
+      { x: 0, y: 0.9, z: -34.4, w: 12, h: 1.8, d: 0.5 },
+    ], 'orbital-command-console');
+    this.addGlow('bridge', 0, 2.2, -35, 0x37f0ff, 5, 0.3);
+    this.addGlow('lab', 40, 2.6, -30, 0x37f0ff, 6, 0.26);
+    this.addGlow('hangar', 0, 5.2, 34, 0x6f9bff, 9, 0.26);
+
+    if (!this.profile.cheapMaterials) {
+      const bridgeLight = new THREE.PointLight(0x7a9dff, 26, 20, 1.8);
+      bridgeLight.position.set(0, 5.6, -36);
+      this.root.add(bridgeLight);
+      const hangarLight = new THREE.PointLight(0xb768ff, 26, 24, 1.8);
+      hangarLight.position.set(0, 8, 34);
+      this.root.add(hangarLight);
+    }
+  }
+
+  private buildCryoVesperDecor(): void {
+    const accent = new THREE.Color(this.map.theme.accent);
+    this.addGlow('cryo-chamber', 0, 4.6, 0, 0x7fe6ff, 9, 0.34);
+    const rings = this.track(new THREE.TorusGeometry(3.6, 0.06, 6, 48));
+    for (let i = 0; i < 3; i++) {
+      const mat = this.track(
+        new THREE.MeshBasicMaterial({ color: 0x8fe8ff, transparent: true, opacity: 0.65, toneMapped: false }),
+      );
+      const ring = new THREE.Mesh(rings, mat);
+      ring.position.y = 2 + i * 1.8;
+      ring.rotation.x = Math.PI / 2;
+      this.root.add(ring);
+      this.animatedRings.push({ mesh: ring, speed: 0.14 + i * 0.06, axis: 'y' });
+    }
+    this.addRails('cryo-chamber', [
+      [-14, -13.5, 14, -13.5],
+      [-14, 13.5, 14, 13.5],
+    ], 4.2);
+
+    // Ice growth across the cavern floor and ceiling.
+    const crystalParts: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[] = [];
+    for (let i = 0; i < 14; i++) {
+      const x = -40 + ((i * 37) % 80);
+      const z = -6 + ((i * 23) % 12);
+      const h = 0.8 + ((i * 7) % 5) * 0.36;
+      crystalParts.push({ x, y: -3.2 + h / 2, z, w: 0.5, h, d: 0.5, ry: i * 0.7 });
+    }
+    this.addMergedBoxes('caverns', 'ice', crystalParts, 'cryo-crystals');
+    const icicles: { x: number; y: number; z: number; w: number; h: number; d: number }[] = [];
+    for (const [x, z] of [
+      [-10, -40],
+      [8, -34],
+      [-20, 34],
+      [16, 38],
+      [-32, 0],
+      [32, 0],
+    ]) {
+      icicles.push({ x, y: 11.4, z, w: 0.3, h: 1.4, d: 0.3 });
+    }
+    this.addMergedBoxes('north-lab', 'ice', icicles.slice(0, 2), 'cryo-icicles-n');
+    this.addMergedBoxes('quarantine', 'ice', icicles.slice(2, 4), 'cryo-icicles-s');
+    this.addMergedBoxes('cold-storage', 'ice', [
+      { x: -46, y: 10.9, z: -8, w: 0.4, h: 1.8, d: 0.4 },
+      { x: -44, y: 10.9, z: 6, w: 0.3, h: 1.2, d: 0.3 },
+    ], 'cryo-icicles-cold');
+
+    this.addGlow('north-lab', 0, 5.4, -30, 0x73e6ff, 8, 0.24);
+    this.addGlow('quarantine', 0, 5.2, 30, 0x9d7bff, 8, 0.24);
+    this.addGlow('control', 24, 4.4, -8.5, 0xff3b2f, 4, 0.3);
+    this.addGlow('cold-storage', -40, 3.4, 0, 0x73e6ff, 7, 0.28);
+
+    if (!this.profile.cheapMaterials) {
+      const cavernLight = new THREE.PointLight(0x73e6ff, 24, 20, 1.8);
+      cavernLight.position.set(0, -1.4, 0);
+      this.root.add(cavernLight);
+      const labLight = new THREE.PointLight(0xa8e8ff, 24, 24, 1.8);
+      labLight.position.set(0, 7.6, -30);
+      this.root.add(labLight);
+    }
+  }
+
+  private buildBazaarDecor(): void {
+    const signParts: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[] = [];
+    const colors: BlockStyle[] = ['emissiveViolet', 'emissiveCyan', 'emissiveAmber', 'emissiveLime'];
+    const signSpots: [string, number, number, number, number, number][] = [
+      ['plaza', -22.5, 6.4, -8, 0.3, 6],
+      ['plaza', 22.5, 7.0, 6, 0.3, 5],
+      ['plaza', -22.5, 5.4, 12, 0.3, 4],
+      ['plaza', 22.5, 5.8, -14, 0.3, 4],
+      ['north-market', -20, 6.2, -23.2, 5, 0.3],
+      ['north-market', 20, 7.0, -23.2, 4, 0.3],
+      ['south-docks', 0, 6.4, 23.2, 7, 0.3],
+      ['west-arcade', -25, 6.8, -6, 0.3, 5],
+      ['east-arcade', 25, 6.2, 8, 0.3, 5],
+    ];
+    for (const [room, x, y, z, w, h] of signSpots) {
+      const style = colors[(signParts.length + Math.abs(x)) % colors.length];
+      signParts.push({ x, y, z, w, h, d: 0.24 });
+      this.addMergedBoxes(room, style, [{ x, y, z, w, h, d: 0.24 }], `bazaar-sign-${room}-${x}`);
+    }
+    this.addMergedBoxes('plaza', 'emissiveCyan', [
+      { x: -16, y: 4.6, z: 0, w: 0.2, h: 0.2, d: 26 },
+      { x: 16, y: 4.6, z: 0, w: 0.2, h: 0.2, d: 26 },
+    ], 'bazaar-lantern-lines');
+    for (const [x, z] of [
+      [-16, -12],
+      [-16, 12],
+      [16, -12],
+      [16, 12],
+      [0, -20],
+      [0, 20],
+    ]) {
+      this.addGlow('plaza', x, 5.1, z, 0xff4fd0, 3.4, 0.34);
+    }
+    this.addGlow('north-market', 0, 5.4, -34, 0x37f0ff, 9, 0.26);
+    this.addGlow('south-docks', 0, 5.4, 34, 0xff4fd0, 9, 0.26);
+    this.addGlow('west-arcade', -39, 5.2, 0, 0x37f0ff, 8, 0.22);
+    this.addGlow('east-arcade', 39, 5.2, 0, 0xff4fd0, 8, 0.22);
+    this.addRails('plaza', [
+      [-24, -14, 24, -14],
+      [-24, 14, 24, 14],
+    ], 4.2);
+
+    if (!this.profile.cheapMaterials) {
+      const plazaLight = new THREE.PointLight(0xff4fd0, 32, 26, 1.8);
+      plazaLight.position.set(0, 7.4, 0);
+      this.root.add(plazaLight);
+      const marketLight = new THREE.PointLight(0x37f0ff, 26, 24, 1.8);
+      marketLight.position.set(0, 7, -34);
+      this.root.add(marketLight);
+    }
+  }
+
+  private buildHadesDecor(): void {
+    // Silo containment rings above the missile stack.
+    const ringGeo = this.track(new THREE.TorusGeometry(7.4, 0.08, 6, 56));
+    for (let i = 0; i < 3; i++) {
+      const mat = this.track(
+        new THREE.MeshBasicMaterial({ color: i === 1 ? 0xff3b2f : 0xff7a3a, transparent: true, opacity: 0.6, toneMapped: false }),
+      );
+      const ring = new THREE.Mesh(ringGeo, mat);
+      ring.position.y = 5.4 + i * 2.2;
+      ring.rotation.x = Math.PI / 2;
+      this.root.add(ring);
+      this.animatedRings.push({ mesh: ring, speed: 0.08 + i * 0.03, axis: 'y' });
+    }
+    this.addGlow('silo-core', 0, 8.6, 0, 0xff7a3a, 13, 0.3);
+    for (const [x, z] of [
+      [-18, -18],
+      [18, -18],
+      [-18, 18],
+      [18, 18],
+    ]) {
+      this.addGlow('silo-core', x, 4.8, z, 0xff3b2f, 2.6, 0.5);
+    }
+    this.addRails('silo-core', [
+      [-18, -18, 18, -18],
+      [-18, 18, 18, 18],
+      [-18, -18, -18, 18],
+      [18, -18, 18, 18],
+    ], 4.2);
+    this.addMergedBoxes('west-arsenal', 'warning', [
+      { x: -44, y: 0.05, z: -8, w: 0.4, h: 0.08, d: 14 },
+      { x: -44, y: 0.05, z: 8, w: 0.4, h: 0.08, d: 14 },
+      { x: -26, y: 0.05, z: 0, w: 14, h: 0.08, d: 0.4 },
+    ], 'hades-hazard-lanes');
+    const pipes: { x: number; y: number; z: number; rTop: number; rBottom: number; h: number; rx?: number; rz?: number }[] = [];
+    for (const x of [-58, -50, 50, 58]) {
+      pipes.push({ x, y: 10.4, z: 0, rTop: 0.22, rBottom: 0.22, h: 30, rx: Math.PI / 2 });
+    }
+    this.addMergedCylinders('west-arsenal', 'pipeMetal', pipes.slice(0, 2), 'hades-pipes-west');
+    this.addMergedCylinders('east-reactor', 'pipeMetal', pipes.slice(2), 'hades-pipes-east');
+    this.addGlow('west-arsenal', -46, 2.8, 0, 0xffa53a, 7, 0.26);
+    this.addGlow('east-reactor', 44, 4.6, 0, 0xff3b2f, 9, 0.3);
+    this.addGlow('north-command', 0, 4.2, -30, 0xff7a3a, 6, 0.3);
+    this.addGlow('south-barracks', 0, 4.2, 30, 0xffa53a, 6, 0.3);
+
+    if (!this.profile.cheapMaterials) {
+      const siloLight = new THREE.PointLight(0xff7a3a, 40, 30, 1.8);
+      siloLight.position.set(0, 8.6, 0);
+      this.root.add(siloLight);
+      const reactorLight = new THREE.PointLight(0xff3b2f, 30, 24, 1.8);
+      reactorLight.position.set(44, 5, 0);
+      this.root.add(reactorLight);
+    }
+  }
+
+  private buildXenoDecor(): void {
+    const accent = new THREE.Color(this.map.theme.accent);
+    this.addGlow('xenolith-chamber', 0, 6.4, 0, 0xb6ff5a, 12, 0.32);
+    this.addGlow('xenolith-chamber', 0, 3.2, 0, 0xa05cff, 7, 0.3);
+    const ringGeo = this.track(new THREE.TorusGeometry(4.4, 0.05, 6, 48));
+    for (let i = 0; i < 2; i++) {
+      const mat = this.track(
+        new THREE.MeshBasicMaterial({ color: i === 0 ? accent : new THREE.Color(0xa05cff), transparent: true, opacity: 0.6, toneMapped: false }),
+      );
+      const ring = new THREE.Mesh(ringGeo, mat);
+      ring.position.y = 5 + i * 2;
+      ring.rotation.x = Math.PI / 2 + (i - 0.5) * 0.3;
+      this.root.add(ring);
+      this.animatedRings.push({ mesh: ring, speed: 0.1 + i * 0.05, axis: 'y' });
+    }
+    // Floating xenolith shards around the monolith.
+    const shards: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[] = [];
+    for (let i = 0; i < 10; i++) {
+      const angle = (i / 10) * Math.PI * 2;
+      const radius = 6 + (i % 3);
+      shards.push({
+        x: Math.sin(angle) * radius,
+        y: 3 + (i % 4) * 0.9,
+        z: Math.cos(angle) * radius,
+        w: 0.6 + (i % 3) * 0.22,
+        h: 0.8 + (i % 4) * 0.25,
+        d: 0.5,
+        ry: angle,
+      });
+    }
+    this.addMergedBoxes('xenolith-chamber', 'alienRock', shards, 'xeno-shards');
+    this.addRails('xenolith-chamber', [
+      [-16, -14.5, 16, -14.5],
+      [-16, 14.5, 16, 14.5],
+      [-14.5, -13, -14.5, 13],
+      [14.5, -13, 14.5, 13],
+    ], 4.2);
+    const growths: { x: number; y: number; z: number; w: number; h: number; d: number; ry?: number }[] = [];
+    for (let i = 0; i < 12; i++) {
+      growths.push({
+        x: -40 + ((i * 31) % 80),
+        y: -3.2 + 0.5 + (i % 3) * 0.3,
+        z: -6 + ((i * 17) % 12),
+        w: 0.5,
+        h: 1 + (i % 4) * 0.35,
+        d: 0.5,
+        ry: i * 0.5,
+      });
+    }
+    this.addMergedBoxes('xenotunnels', 'alienRock', growths, 'xeno-growths');
+    for (const [x, z] of [
+      [-30, 0],
+      [-12, 0],
+      [12, 0],
+      [30, 0],
+    ]) {
+      this.addGlow('xenotunnels', x, -1.6, z, 0xb6ff5a, 3.2, 0.4);
+    }
+    this.addGlow('north-archive', 0, 5.6, -30, 0xb6ff5a, 9, 0.24);
+    this.addGlow('east-containment', 35.5, 4.6, 0, 0xa05cff, 8, 0.26);
+
+    if (!this.profile.cheapMaterials) {
+      const monolithLight = new THREE.PointLight(0xb6ff5a, 34, 26, 1.8);
+      monolithLight.position.set(0, 6, 0);
+      this.root.add(monolithLight);
+      const tunnelLight = new THREE.PointLight(0xa05cff, 26, 24, 1.8);
+      tunnelLight.position.set(0, -1.2, 0);
+      this.root.add(tunnelLight);
+    }
+  }
+
+  private buildIronDecor(): void {
+    // Hull ribs across the spine, batteries and lower deck.
+    const ribParts: { x: number; y: number; z: number; rTop: number; rBottom: number; h: number; rx?: number }[] = [];
+    for (const x of [-30, -16, -2, 12]) {
+      ribParts.push({ x, y: 9, z: 0, rTop: 0.24, rBottom: 0.24, h: 20, rx: Math.PI / 2 });
+    }
+    this.addMergedCylinders('spine', 'shipHull', ribParts, 'iron-spine-ribs');
+    const batteryRibs: { x: number; y: number; z: number; rTop: number; rBottom: number; h: number; rx?: number }[] = [];
+    for (const x of [-30, -16, -2, 12]) {
+      batteryRibs.push({ x, y: 9, z: 0, rTop: 0.22, rBottom: 0.22, h: 25, rx: Math.PI / 2 });
+    }
+    this.addMergedCylinders('port-battery', 'shipHull', batteryRibs, 'iron-port-ribs');
+    this.addMergedCylinders('starboard-battery', 'shipHull', batteryRibs, 'iron-starboard-ribs');
+
+    this.addRails('hangar', [
+      [61, -33, 61, 33],
+      [67, -33, 67, 33],
+      [20, 20, 70, 20],
+      [20, -20, 70, -20],
+    ], 4.2);
+    this.addMergedBoxes('hangar', 'warning', [
+      { x: 40, y: 11.9, z: 33, w: 58, h: 0.2, d: 0.4 },
+      { x: 40, y: 11.9, z: -33, w: 58, h: 0.2, d: 0.4 },
+      { x: 69, y: 11.9, z: 0, w: 0.4, h: 0.2, d: 66 },
+    ], 'iron-tear-warning');
+    this.addGlow('bridge', -56, 4.2, 0, 0x5ad8ff, 8, 0.3);
+    this.addGlow('hangar', 64, 5.4, 0, 0x5ad8ff, 9, 0.24);
+    this.addGlow('hangar', 58, 3.6, -18, 0xff3b2f, 5, 0.3);
+    this.addGlow('engine', 15, -1.4, 0, 0xffa53a, 10, 0.3);
+    this.addGlow('lower-spine', -30, -1.6, 0, 0x5ad8ff, 7, 0.26);
+
+    if (!this.profile.cheapMaterials) {
+      const bridgeLight = new THREE.PointLight(0x5ad8ff, 28, 22, 1.8);
+      bridgeLight.position.set(-56, 5.4, 0);
+      this.root.add(bridgeLight);
+      const hangarLight = new THREE.PointLight(0x9fd8ff, 26, 28, 1.8);
+      hangarLight.position.set(45, 7.5, 0);
+      this.root.add(hangarLight);
+      const engineLight = new THREE.PointLight(0xffa53a, 26, 22, 1.8);
+      engineLight.position.set(15, -1.6, 0);
+      this.root.add(engineLight);
+    }
+  }
+
   // ------------------------------------------------------------------ update
 
   update(dt: number, timeMs: number, beacons: BeaconState[] | null, cameraPos?: THREE.Vector3): void {
@@ -1798,11 +2166,28 @@ export class MapBuilder {
             pos[i * 3] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
             pos[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
           }
-        } else if (pf.kind === 'snow') {
+        } else if (pf.kind === 'snow' || pf.kind === 'ash') {
           pos[i * 3 + 1] -= dt * s * 0.5;
           pos[i * 3] += Math.sin(t * 0.5 + i * 0.7) * dt * 0.18;
           if (pos[i * 3 + 1] < 0.05) {
             pos[i * 3 + 1] = 9.4;
+            pos[i * 3] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+            pos[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
+          }
+        } else if (pf.kind === 'rain') {
+          pos[i * 3 + 1] -= dt * s * 7.5;
+          pos[i * 3 + 2] += dt * 0.6;
+          if (pos[i * 3 + 1] < 0.05) {
+            pos[i * 3 + 1] = 12.5;
+            pos[i * 3] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+            pos[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
+          }
+        } else if (pf.kind === 'spores') {
+          pos[i * 3 + 1] += dt * s * 0.12;
+          pos[i * 3] += Math.sin(t * 0.4 + i * 1.9) * dt * 0.22;
+          pos[i * 3 + 2] += Math.cos(t * 0.33 + i * 0.8) * dt * 0.22;
+          if (pos[i * 3 + 1] > 8.8) {
+            pos[i * 3 + 1] = 0.2;
             pos[i * 3] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
             pos[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
           }

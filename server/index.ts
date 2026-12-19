@@ -5,6 +5,7 @@ import { networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { NET } from '../src/shared/constants';
+import { MAP_CONTENT_VERSION, PROTOCOL_VERSION } from '../src/shared/config/version';
 import { RoomManager } from './RoomManager';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -87,7 +88,13 @@ const server = createServer((req, res) => {
     return;
   }
   if (url === '/api/info') {
-    sendJSON(res, 200, { name: 'LOOP HUNT', version: '0.1.0', maxPlayers: 10 });
+    sendJSON(res, 200, {
+      name: 'LOOP HUNT',
+      version: '0.1.0',
+      maxPlayers: 10,
+      protocol: PROTOCOL_VERSION,
+      mapVersion: MAP_CONTENT_VERSION,
+    });
     return;
   }
   serveStatic(req, res);

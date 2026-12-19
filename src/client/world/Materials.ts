@@ -71,6 +71,13 @@ const SPECS: Record<Exclude<BlockStyle, never>, SurfaceSpec> = {
   emissiveAmber: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0xffa53a, emissiveIntensity: 1.55 },
   emissiveLime: { base: 0x000000, metalness: 0, roughness: 1, panel: 1, emissive: 0x9dff5a, emissiveIntensity: 1.35 },
   energy: { base: 0x37f0ff, metalness: 0, roughness: 1, panel: 1, transparent: true, opacity: 0.3, flat: true },
+  tile: { base: 0x6b6472, metalness: 0.18, roughness: 0.5, panel: 1.1, line: 0xb7a8c6, lineStrength: 0.28, tint: 0.18 },
+  tileDark: { base: 0x3a3440, metalness: 0.22, roughness: 0.56, panel: 1.5, line: 0x7c6a8a, lineStrength: 0.24, tint: 0.16 },
+  canopy: { base: 0x5c2333, metalness: 0.05, roughness: 0.82, panel: 2.2, line: 0x2a0f18, lineStrength: 0.2, tint: 0.14 },
+  shipHull: { base: 0x5a6672, metalness: 0.55, roughness: 0.44, panel: 2.2, line: 0x2c3945, lineStrength: 0.3, tint: 0.12, grime: 0.1 },
+  shipFloor: { base: 0x2c3540, metalness: 0.5, roughness: 0.52, panel: 1.6, line: 0x56687a, lineStrength: 0.36, tint: 0.12 },
+  alienRock: { base: 0x252a37, metalness: 0.16, roughness: 0.74, panel: 2.6, line: 0x6d5da0, lineStrength: 0.22, tint: 0.2, emissive: 0x0d0a1f, emissiveIntensity: 0.3 },
+  alienPanel: { base: 0x34434a, metalness: 0.34, roughness: 0.5, panel: 1.0, line: 0x76e6c4, lineStrength: 0.26, tint: 0.18, emissive: 0x06201a, emissiveIntensity: 0.28 },
 };
 
 function hex(c: number): string {

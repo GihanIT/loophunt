@@ -2,8 +2,12 @@ import { buildColliderHash, type SpatialHash } from '../sim/spatialHash';
 import type { Collider } from '../sim/collision';
 import type { MapId } from '../types';
 import { cryoVault } from './cryoVault';
+import { hadesDeep } from './hadesDeep';
+import { ironRequiem } from './ironRequiem';
+import { neonBazaar } from './neonBazaar';
 import { neonFoundry } from './neonFoundry';
 import { orbitalRift } from './orbitalRift';
+import { xenoArchive } from './xenoArchive';
 import {
   buildGameplayData,
   buildVisualData,
@@ -16,9 +20,21 @@ export const MAPS: Record<MapId, MapDefinition> = {
   'neon-foundry': neonFoundry,
   'orbital-rift': orbitalRift,
   'cryo-vault': cryoVault,
+  'neon-bazaar': neonBazaar,
+  'hades-deep': hadesDeep,
+  'xeno-archive': xenoArchive,
+  'iron-requiem': ironRequiem,
 };
 
-export const MAP_LIST: MapDefinition[] = [neonFoundry, orbitalRift, cryoVault];
+export const MAP_LIST: MapDefinition[] = [
+  neonFoundry,
+  orbitalRift,
+  cryoVault,
+  neonBazaar,
+  hadesDeep,
+  xenoArchive,
+  ironRequiem,
+];
 
 export function getMap(id: MapId): MapDefinition {
   return MAPS[id] ?? neonFoundry;

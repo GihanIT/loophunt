@@ -33,7 +33,14 @@ export type BlockStyle =
   | 'emissiveRed'
   | 'emissiveAmber'
   | 'emissiveLime'
-  | 'energy';
+  | 'energy'
+  | 'tile'
+  | 'tileDark'
+  | 'canopy'
+  | 'shipHull'
+  | 'shipFloor'
+  | 'alienRock'
+  | 'alienPanel';
 
 export interface MapBlock {
   x: number;
@@ -86,7 +93,7 @@ export interface MapTheme {
   sunIntensity: number;
   accent: number;
   accent2: number;
-  ambientSound: 'foundry' | 'orbital' | 'cryo';
+  ambientSound: 'foundry' | 'orbital' | 'cryo' | 'bazaar' | 'hades' | 'xeno' | 'iron';
 }
 
 /** Authored room volume used for minimap/portal metadata. */
@@ -170,6 +177,9 @@ export interface MapDefinition {
     snow?: boolean;
     embers?: boolean;
     reactor?: boolean;
+    rain?: boolean;
+    spores?: boolean;
+    ash?: boolean;
   };
 }
 

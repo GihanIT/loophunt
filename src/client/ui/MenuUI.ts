@@ -22,6 +22,20 @@ const MAP_ART: Record<string, string> = {
   'neon-foundry': 'art-foundry',
   'orbital-rift': 'art-orbital',
   'cryo-vault': 'art-cryo',
+  'neon-bazaar': 'art-bazaar',
+  'hades-deep': 'art-hades',
+  'xeno-archive': 'art-xeno',
+  'iron-requiem': 'art-iron',
+};
+
+const MAP_RANGE_TAG: Record<string, string> = {
+  'neon-foundry': 'MIXED RANGE',
+  'orbital-rift': 'LONG SIGHTLINES',
+  'cryo-vault': 'CLOSE QUARTERS',
+  'neon-bazaar': 'VERTICAL MARKET',
+  'hades-deep': 'VERTICAL AMBUSH',
+  'xeno-archive': 'TIGHT CANYONS',
+  'iron-requiem': 'LONG DECKS',
 };
 
 function topbar(): string {
@@ -771,7 +785,7 @@ export class MenuUI {
           <div class="showcase-tags">
             <span>${map.jumpPads.length ? 'JUMP PADS' : 'MULTI-LEVEL'}</span>
             <span>${map.beaconSlots.length} ANCHOR NODES</span>
-            <span>${map.id === 'cryo-vault' ? 'CLOSE QUARTERS' : map.id === 'orbital-rift' ? 'LONG SIGHTLINES' : 'MIXED RANGE'}</span>
+            <span>${MAP_RANGE_TAG[map.id] ?? 'MIXED RANGE'}</span>
           </div>
         </div>`;
       wrap.appendChild(card);
@@ -819,6 +833,32 @@ export class MenuUI {
     const input = row.querySelector('input') as HTMLInputElement;
     input.addEventListener('change', () => {
       this.settings.update({ [key]: input.checked } as Partial<GameSettings>);
+      this.callbacks.onSettingsChange();
+    });
+    return row;
+  }
+
+  private selectRow(
+    label: string,
+    key: 'minimapSize' | 'minimapColors',
+    options: ReadonlyArray<readonly [string, string]>,
+    note?: string,
+  ): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'setting-row';
+    row.innerHTML = `
+      <div class="setting-label"><span>${label}</span>${note ? `<small>${note}</small>` : ''}</div>
+      <div class="setting-control"><select class="select-input"></select></div>`;
+    const select = row.querySelector('select') as HTMLSelectElement;
+    for (const [value, text] of options) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      select.appendChild(option);
+    }
+    select.value = this.settings.value[key];
+    select.addEventListener('change', () => {
+      this.settings.set(key, select.value as GameSettings[typeof key]);
       this.callbacks.onSettingsChange();
     });
     return row;
@@ -875,6 +915,33 @@ export class MenuUI {
     fsBtn.addEventListener('click', () => this.toggleFullscreen());
     video.appendChild(fsRow);
 
+    const hud = section('HUD & MINIMAP');
+    hud.appendChild(
+      this.selectRow(
+        'MINIMAP SIZE',
+        'minimapSize',
+        [
+          ['small', 'SMALL'],
+          ['medium', 'MEDIUM'],
+          ['large', 'LARGE'],
+        ],
+        'HUD panel size',
+      ),
+    );
+    hud.appendChild(this.toggleRow('SHOW MINIMAP', 'minimapVisible', 'Tactical map on M stays available'));
+    hud.appendChild(
+      this.selectRow(
+        'MINIMAP COLOURS',
+        'minimapColors',
+        [
+          ['default', 'DEFAULT'],
+          ['contrast', 'HIGH CONTRAST'],
+          ['colorblind', 'COLORBLIND SAFE'],
+        ],
+        'Marker accessibility palette',
+      ),
+    );
+
     const audio = section('AUDIO');
     audio.appendChild(this.sliderRow('MASTER', 'volMaster', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`));
     audio.appendChild(this.sliderRow('WEAPONS & SFX', 'volWeapons', 0, 1, 0.01, (v) => `${Math.round(v * 100)}%`));
@@ -891,6 +958,7 @@ export class MenuUI {
       <div><kbd>E</kbd><span>Commit new loop</span></div><div><kbd>R</kbd><span>Reload</span></div>
       <div><kbd>Q</kbd><span>Loop scan</span></div><div><kbd>G</kbd><span>Echo grenade</span></div>
       <div><kbd>1–4</kbd><span>Weapons</span></div><div><kbd>WHEEL</kbd><span>Cycle weapon</span></div>
+      <div><kbd>M</kbd><span>Tactical map</span></div><div><kbd>PGUP/DN</kbd><span>Minimap floor</span></div>
       <div><kbd>TAB</kbd><span>Scoreboard</span></div><div><kbd>ESC</kbd><span>Pause</span></div>`;
     help.appendChild(grid);
     const credit = document.createElement('p');

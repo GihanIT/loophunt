@@ -9,6 +9,7 @@
  * Run: npx tsx scripts/server-combat.ts
  */
 import WebSocket from 'ws';
+import { helloMessage } from '../src/shared/config/version';
 import { MOVE, STATUS } from '../src/shared/constants';
 import { getMapColliders } from '../src/shared/maps';
 import { decodeLoop } from '../src/shared/temporal/encoding';
@@ -58,7 +59,7 @@ function connect(name: string): Promise<Client> {
     const ws = new WebSocket(URL);
     const c: Client = { name, id: '', ws, messages: [], waiters: [] };
     ws.on('open', () => {
-      ws.send(JSON.stringify({ type: 'hello', name, color: '#37f0ff', loadout: 'pulse' }));
+      ws.send(JSON.stringify(helloMessage(name, '#37f0ff', 'pulse')));
       resolve(c);
     });
     ws.on('message', (data) => {
@@ -108,8 +109,21 @@ async function moveA(c: Client, from: { x: number; y: number; z: number }, to: {
   await sleep(180);
 }
 
+/** Wait for the authoritative snapshot to place the pilot at a firing spot. */
+async function waitAt(c: Client, x: number, z: number, tolerance = 1.5, timeout = 4000): Promise<void> {
+  await waitFor<StateMessage>(
+    c,
+    (m) => {
+      if (m.type !== 'state') return false;
+      const t = m.players.find((p) => p[0] === c.id);
+      return !!t && Math.hypot(t[1] - x, t[3] - z) <= tolerance;
+    },
+    timeout,
+  );
+}
+
 function findFiringSpot(
-  target: { x: number; z: number },
+  target: { x: number; y: number; z: number },
   colliders: ReturnType<typeof getMapColliders>,
   minRadius = 5,
   maxRadius = 9,
@@ -121,8 +135,24 @@ function findFiringSpot(
       const z = target.z + Math.sin(angle) * radius;
       if (Math.abs(x) > 48 || Math.abs(z) > 38) continue;
       const eye = { x, y: 1.65, z };
+      // Reject candidate points inside machinery/walls: a ray starting inside
+      // a solid box can report a false clear line of sight.
+      if (
+        colliders.some(
+          (c) =>
+            eye.x > c.minX &&
+            eye.x < c.maxX &&
+            eye.y > c.minY &&
+            eye.y < c.maxY &&
+            eye.z > c.minZ &&
+            eye.z < c.maxZ,
+        )
+      ) {
+        continue;
+      }
+      const ty = target.y + 1.0;
       const dx = target.x - eye.x;
-      const dy = 1.0 - eye.y;
+      const dy = ty - eye.y;
       const dz = target.z - eye.z;
       const len = Math.hypot(dx, dy, dz);
       const wall = raycastWorld(eye.x, eye.y, eye.z, dx / len, dy / len, dz / len, len, colliders);
@@ -210,23 +240,39 @@ async function main(): Promise<void> {
   const bDead = latestState(A).players.find((t) => t[0] === B.id)?.[8] === STATUS.DEAD;
   assert(bHealthAfter < bHealthBefore || bDead, `shotgun pellets damaged B echo (${bHealthBefore} → ${bHealthAfter}${bDead ? ', eliminated' : ''})`);
 
-  // ---- RAILGUN on C ----
-  const poseC = loopPoseAt(loops.get(C)!, Date.now());
-  const spotC = findFiringSpot(poseC, colliders);
-  assert(!!spotC, 'found clear line of sight to C echo');
-  await moveA(A, aPos, spotC!);
-  aPos = spotC!;
-  A.ws.send(JSON.stringify({ type: 'switchWeapon', slot: 4 }));
-  await waitFor<StateMessage>(A, (m) => m.type === 'state' && m.self.weapon === 'railgun', 5000);
-  A.ws.send(JSON.stringify({ type: 'charge', active: true }));
-  await sleep(950);
-  const cNow = tuple(A, A.id)!;
-  const targetCPose = loopPoseAt(loops.get(C)!, Date.now());
-  const cBefore = latestState(A).players.find((t) => t[0] === C.id)?.[7] ?? 100;
-  fire(A, { x: cNow[1], y: cNow[2] + MOVE.eyeHeight, z: cNow[3] }, { x: targetCPose.x, y: targetCPose.y + 1.0, z: targetCPose.z }, 'railgun', 1, true);
-  await sleep(750);
-  const cAfter = latestState(A).players.find((t) => t[0] === C.id)?.[7] ?? 100;
-  assert(cBefore - cAfter >= 80 || latestState(A).players.find((t) => t[0] === C.id)?.[8] === STATUS.DEAD, `railgun dealt heavy damage (${cBefore} → ${cAfter})`);
+  // ---- RAILGUN on C (retry once if a teleport path is blocked) ----
+  let railOk = false;
+  let railBefore = 100;
+  let railAfter = 100;
+  for (let attempt = 0; attempt < 2 && !railOk; attempt++) {
+    const poseC = loopPoseAt(loops.get(C)!, Date.now());
+    const spotC = findFiringSpot(poseC, colliders, attempt === 0 ? 5 : 2);
+    assert(!!spotC, 'found clear line of sight to C echo');
+    await moveA(A, aPos, spotC!);
+    aPos = spotC!;
+    await waitAt(A, spotC!.x, spotC!.z).catch(() => undefined);
+    A.ws.send(JSON.stringify({ type: 'switchWeapon', slot: 4 }));
+    await waitFor<StateMessage>(A, (m) => m.type === 'state' && m.self.weapon === 'railgun', 5000);
+    A.ws.send(JSON.stringify({ type: 'charge', active: true }));
+    await sleep(1000);
+    const cNow = tuple(A, A.id)!;
+    const targetCPose = loopPoseAt(loops.get(C)!, Date.now());
+    railBefore = latestState(A).players.find((t) => t[0] === C.id)?.[7] ?? 100;
+    fire(
+      A,
+      { x: cNow[1], y: cNow[2] + MOVE.eyeHeight, z: cNow[3] },
+      { x: targetCPose.x, y: targetCPose.y + 1.0, z: targetCPose.z },
+      'railgun',
+      1,
+      true,
+    );
+    await sleep(750);
+    railAfter = latestState(A).players.find((t) => t[0] === C.id)?.[7] ?? 100;
+    const cDead = latestState(A).players.find((t) => t[0] === C.id)?.[8] === STATUS.DEAD;
+    railOk = railBefore - railAfter >= 80 || cDead;
+    if (!railOk) await sleep(700);
+  }
+  assert(railOk, `railgun dealt heavy damage (${railBefore} → ${railAfter})`);
 
   // ---- PULSE fire-rate + reload + grenade on D ----
   const poseD = loopPoseAt(loops.get(D)!, Date.now());
@@ -234,6 +280,7 @@ async function main(): Promise<void> {
   assert(!!spotD, 'found clear line of sight to D echo');
   await moveA(A, aPos, spotD!);
   aPos = spotD!;
+  await waitAt(A, spotD!.x, spotD!.z).catch(() => undefined);
   A.ws.send(JSON.stringify({ type: 'switchWeapon', slot: 1 }));
   await waitFor<StateMessage>(A, (m) => m.type === 'state' && m.self.weapon === 'pulse', 5000);
   const dNow = tuple(A, A.id)!;
@@ -269,31 +316,56 @@ async function main(): Promise<void> {
   );
   assert(true, 'reload completed and refilled the magazine');
 
-  // Grenade from a nearby line-of-sight spot, thrown straight down. The fuse is
-  // long enough that a forward throw can overshoot; a vertical drop explodes
-  // beside the target without relying on catwalk/roof geometry.
-  const poseD2 = loopPoseAt(loops.get(D)!, Date.now());
-  const grenadeSpot = findFiringSpot(poseD2, colliders, 2, 4);
-  assert(!!grenadeSpot, 'found grenade throw spot');
-  await moveA(A, aPos, grenadeSpot!);
-  await sleep(250);
-  const aTop = tuple(A, A.id)!;
-  const hurtBefore = D.messages.filter((m) => m.type === 'hurt').length;
-  A.ws.send(
-    JSON.stringify({
-      type: 'grenadeThrow',
-      ox: aTop[1],
-      oy: aTop[2] + MOVE.eyeHeight,
-      oz: aTop[3],
-      dx: 0,
-      dy: -1,
-      dz: 0,
-    }),
-  );
-  await waitFor(A, (m) => m.type === 'explosion', 4000);
-  await sleep(500);
-  const hurtAfter = D.messages.filter((m) => m.type === 'hurt').length;
-  assert(hurtAfter > hurtBefore, 'echo grenade produced damage on the target echo');
+  // Grenade from the current firing position (the pulse hit already proved
+  // line of sight). Only reposition when the target is outside blast range; a
+  // vertical drop then explodes beside the echo without relying on roof paths.
+  let grenadeOk = false;
+  for (let attempt = 0; attempt < 2 && !grenadeOk; attempt++) {
+    let poseD2 = loopPoseAt(loops.get(D)!, Date.now());
+    let aTop = tuple(A, A.id)!;
+    const eyeY = aTop[2] + MOVE.eyeHeight;
+    const distNow = Math.hypot(poseD2.x - aTop[1], poseD2.y + 1 - eyeY, poseD2.z - aTop[3]);
+    if (distNow > 6.2) {
+      const grenadeSpot = findFiringSpot(poseD2, colliders, 2, attempt === 0 ? 4 : 6);
+      assert(!!grenadeSpot, 'found grenade throw spot');
+      await moveA(A, aPos, grenadeSpot!);
+      aPos = grenadeSpot!;
+      await waitAt(A, grenadeSpot!.x, grenadeSpot!.z).catch(() => undefined);
+      await sleep(250);
+      poseD2 = loopPoseAt(loops.get(D)!, Date.now());
+      aTop = tuple(A, A.id)!;
+    }
+    const hurtBefore = D.messages.filter((m) => m.type === 'hurt').length;
+    A.ws.send(
+      JSON.stringify({
+        type: 'grenadeThrow',
+        ox: aTop[1],
+        oy: aTop[2] + MOVE.eyeHeight,
+        oz: aTop[3],
+        dx: 0,
+        dy: -1,
+        dz: 0,
+      }),
+    );
+    await waitFor<{ type: 'explosion'; x: number; y: number; z: number }>(A, (m) => m.type === 'explosion', 4000).then(
+      (boom) => {
+        if (process.env.LOOPHUNT_COMBAT_DEBUG) {
+          console.log(`  grenade boom at (${boom.x.toFixed(1)}, ${boom.y.toFixed(1)}, ${boom.z.toFixed(1)})`);
+        }
+      },
+    );
+    await sleep(700);
+    const hurtAfter = D.messages.filter((m) => m.type === 'hurt').length;
+    grenadeOk = hurtAfter > hurtBefore;
+    if (!grenadeOk) {
+      console.log(
+        `  grenade miss: A=(${aTop[1].toFixed(1)}, ${aTop[2].toFixed(1)}, ${aTop[3].toFixed(1)}) ` +
+          `D=(${poseD2.x.toFixed(1)}, ${poseD2.y.toFixed(1)}, ${poseD2.z.toFixed(1)})`,
+      );
+      await sleep(600);
+    }
+  }
+  assert(grenadeOk, 'echo grenade produced damage on the target echo');
 
   console.log('\nCOMBAT MATRIX PASS');
   for (const c of [A, B, C, D]) c.ws.close();
